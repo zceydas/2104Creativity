@@ -108,10 +108,20 @@ Per trial (see `utils/rat_trial_windows.m`):
 
 | Window | Definition |
 |---|---|
-| `think_all` | Thinking epoch after **every** prompt: prompt (202) + 0.5 s → keypress (203) − 0.5 s if the participant responded, or → end of the response period if they didn't. The end of the response period is the rating screen (204), the next fixation (200), the next prompt, or `TIME_LIMIT_S` if set. |
+| `think_all` | Thinking epoch after **every test** prompt (the 5 practice prompts are excluded): prompt (202) + 0.5 s → keypress (203) − 0.5 s if the participant responded, or → end of the response period if they didn't. The end of the response period is the rating screen (204), the next fixation (200), the next prompt, or `TIME_LIMIT_S` (30 s, the task deadline). |
 | `think_resp` | The same epochs, responded trials only. |
 | `preresp` | The last 2 s before keypress − 0.5 s (responded trials). |
-| `fix` | Pre-trial fixation (200 → 201), used as the task baseline. |
+| `fix` | Pre-trial fixation (200 + 0.5 s → 201; the cross is shown for 4–5 s), used as the task baseline. |
+
+Timing is taken from the task code (`RATgame/RATtrialstructure.m`):
+
+* **Trial sequence:** 200 → 4–5 s fixation → 201 → 202 at once (the words
+  appear on the next frame).
+* **Response:** 203 is the space-bar press. Speech follows while the bar is
+  held, then there is a 2-s wait, then 204 (insight rating, 1–6).
+* **Timeouts:** the deadline is 30 s from 202.
+* **Practice:** 5 practice trials, with the same codes, come before the 30
+  test trials.
 
 * Thinking epochs are split at `boundary` events (data removed by ASR), and
   every unbroken piece of at least 1 s is used.

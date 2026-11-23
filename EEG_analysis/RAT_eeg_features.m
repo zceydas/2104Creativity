@@ -8,13 +8,18 @@
 % Replaces RAT_bandpower_analysis_1.m (now in legacy/).
 %
 % Windows (utils/rat_trial_windows.m):
-%   think_all  : thinking epoch after EVERY prompt, responded or not:
-%                prompt + 0.5 s -> keypress - 0.5 s (responded) or -> end of the
-%                response period (timeouts). Analysis 1: all trials.
+%   think_all  : thinking epoch after EVERY test prompt, responded or not:
+%                prompt + 0.5 s -> keypress - 0.5 s (responded) or -> prompt + 30 s
+%                (timeouts; the task deadline). Analysis 1: all trials.
+%   Practice prompts (the 5 before the 30 test trials, same trigger codes) are
+%   excluded. Timing follows RATgame/RATtrialstructure.m (see utils).
+%   If fewer than 30 prompts were recorded (recording started late or ended
+%   early), test_trial numbering may be offset: check n_test_prompts before
+%   joining trial-level behaviour.
 %   think_resp : the same epochs, responded trials only. Analysis 2 (with the
 %                >= 10-trial rule applied in EEG_stats.Rmd).
 %   preresp    : last 2 s before keypress - 0.5 s (responded trials).
-%   fix        : pre-trial fixation (200 -> 201) = task baseline.
+%   fix        : pre-trial fixation (200 + 0.5 s -> 201; fixation lasts 4-5 s).
 %   Thinking epochs are split at 'boundary' events (data removed by ASR) and
 %   every unbroken piece >= 1 s is used, so a short cut no longer discards the
 %   whole trial. Minimum piece = 1 s = Welch window (1-Hz resolution).
@@ -57,8 +62,12 @@ C.FIXSTART = 200; C.FIXEND = 201; C.IDEA = 202; C.SPEAK = 203; C.RATE = 204;
 P.STIM_SKIP_S   = 0.5;   % skip visual evoked response after prompt onset
 P.SPEECH_PREP_S = 0.5;   % trim pre-articulatory preparation before keypress
 P.MIN_WIN_S     = 1.0;   % = Welch window, so resolution is always 1 Hz
-P.TIME_LIMIT_S  = NaN;   % RAT response time limit (s), if known: timeout epochs end
-                         % there; NaN = end at the next rating/fixation/prompt marker
+P.TIME_LIMIT_S  = 30;    % RAT response deadline (design.trialdeadline in RATtask.m):
+                         % timeout epochs end at prompt + 30 s (words stay on screen
+                         % for 2 more s before the rating, not analysed)
+P.N_TEST        = 30;    % test trials per session; the 5 practice trials use the
+                         % same codes and come first, so the last 30 prompts = test
+P.FIX_SKIP_S    = 0.5;   % skip the fixation-cross onset response (fixation = 4-5 s)
 P.MAX_TRIAL_S   = 120;   % guard only: epochs longer than this indicate a missing
                          % end-of-trial marker (set above the RAT time limit)
 P.PRERESP_S     = 2.0;   % response-locked window length
@@ -130,8 +139,8 @@ for i = 1:numel(sets)
         labels = string({EEG.chanlocs(chans).labels});
         X = EEG.data(chans, :);
 
-        [codes, lats, isB, trialNo] = eeg_event_codes(EEG, C.IDEA);
-        W = rat_trial_windows(codes, lats, isB, trialNo, fs, C, P);
+        [codes, lats, isB, trialNo, nTrialsOrig] = eeg_event_codes(EEG, C.IDEA);
+        W = rat_trial_windows(codes, lats, isB, trialNo, fs, C, P, nTrialsOrig);
 
         roiIdx = cell(1, numel(ROIS));
         for r = 1:numel(ROIS)
@@ -230,7 +239,7 @@ for i = 1:numel(sets)
                     bp(b) = 10*log10(mean(mean(Pt(ci,fb), 2)));
                 end
                 rowsTrial(end+1,:) = [{subjectID, subjNum, sessionName, thisCond, ...
-                    w.trial, w.responded, w.rt_s, w.think_s, size(w.think_pieces,1), string(ROIS(r).name)}, ...
+                    w.test_trial, w.responded, w.rt_s, w.think_s, size(w.think_pieces,1), string(ROIS(r).name)}, ...
                     num2cell(bp), {lzTrial(t, r), nSegTrial(t)}]; %#ok<SAGROW>
             end
         end
@@ -251,9 +260,11 @@ for i = 1:numel(sets)
         st = {W.think_status};
         thinkS = [W(idx.think_all).think_s];
         urOK = isfield(EEG,'urevent') && ~isempty(EEG.urevent);
-        rowsInfo(end+1,:) = {subjectID, subjNum, sessionName, thisCond, numel(W), sum(resp), ...
+        isPrac = [W.practice];
+        rowsInfo(end+1,:) = {subjectID, subjNum, sessionName, thisCond, nTrialsOrig, sum(isPrac), ...
+            sum(~isPrac), sum(resp & ~isPrac), ...
             numel(idx.think_all), numel(idx.think_resp), numel(idx.preresp), numel(idx.fix), ...
-            mean(thinkS), sum(thinkS), median([W.rt_s], 'omitnan'), max([W.rt_s]), ...
+            mean(thinkS), sum(thinkS), median([W(~isPrac).rt_s], 'omitnan'), max([W(~isPrac).rt_s]), ...
             sum(strcmp(st,'too_short')), sum(strcmp(st,'fragmented')), sum(strcmp(st,'no_end')), ...
             sum(strcmp(st,'too_long')), sum(arrayfun(@(w) size(w.think_pieces,1) > 1, W)), ...
             sum(nSegTrial), urOK, string(setName)}; %#ok<SAGROW>
@@ -272,10 +283,10 @@ writetable(cell2table(rowsLZ, 'VariableNames', [id, {'window','roi','lzc','n_seg
     fullfile(RESULTS_DIR, 'eeg_session_lzc.csv'));
 writetable(cell2table(rowsSpec, 'VariableNames', [id, {'window','roi','freq','power','n_trials'}]), ...
     fullfile(RESULTS_DIR, 'eeg_roi_spectra.csv'));
-writetable(cell2table(rowsTrial, 'VariableNames', [id, {'trial','responded','rt_s','think_s','n_pieces','roi'}, ...
+writetable(cell2table(rowsTrial, 'VariableNames', [id, {'test_trial','responded','rt_s','think_s','n_pieces','roi'}, ...
     cellstr("think_" + bandNames + "_dB"), {'lzc','n_lz_segments'}]), ...
     fullfile(RESULTS_DIR, 'eeg_trial_features.csv'));
-writetable(cell2table(rowsInfo, 'VariableNames', [id, {'n_prompts','n_responded','n_think_all','n_think_resp', ...
+writetable(cell2table(rowsInfo, 'VariableNames', [id, {'n_prompts_recorded','n_practice','n_test_prompts','n_responded','n_think_all','n_think_resp', ...
     'n_preresp','n_fix','mean_think_s','total_think_s','median_rt_s','max_rt_s', ...
     'drop_too_short','drop_fragmented','drop_no_end','drop_too_long','n_split_trials', ...
     'n_lz_segments','urevent_ok','file'}]), ...

@@ -1,4 +1,4 @@
-function [codes, lats, isBoundary, trialNo] = eeg_event_codes(EEG, trialCode)
+function [codes, lats, isBoundary, trialNo, nTrialsOrig] = eeg_event_codes(EEG, trialCode)
 % EEG_EVENT_CODES  Numeric trigger codes, latencies, boundary flags and the
 % ORIGINAL trial number of each event.
 %
@@ -13,7 +13,10 @@ function [codes, lats, isBoundary, trialNo] = eeg_event_codes(EEG, trialCode)
 %                (via EEG.urevent), so trial numbers stay aligned with the
 %                behavioural file even if cleaning deleted some events.
 %                NaN for other events.
+%   nTrialsOrig: number of trialCode events in the ORIGINAL recording (from
+%                EEG.urevent; falls back to the surviving events).
 ev = EEG.event;
+nTrialsOrig = NaN;
 n = numel(ev);
 codes = nan(1, n); lats = nan(1, n); isBoundary = false(1, n); trialNo = nan(1, n);
 for k = 1:n
@@ -43,6 +46,7 @@ if haveUr
         end
     end
     urTrial = cumsum(urc == trialCode);
+    nTrialsOrig = urTrial(end);
     for k = find(codes == trialCode)
         u = ev(k).urevent;
         if ~isempty(u) && u >= 1 && u <= numel(urTrial), trialNo(k) = urTrial(u); end
@@ -54,4 +58,5 @@ if all(isnan(trialNo(codes == trialCode)))
     idx = find(codes == trialCode);
     trialNo(idx) = 1:numel(idx);
 end
+if isnan(nTrialsOrig), nTrialsOrig = sum(codes == trialCode); end
 end
