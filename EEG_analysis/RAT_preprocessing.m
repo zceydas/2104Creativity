@@ -106,15 +106,14 @@ ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit
 
 cd(eeglab_path);
 eeglab nogui;
-% In 'nogui' mode some plugins do not put their helper subfolders on the path
-% (e.g. cleanline's hlp_varargin2struct). Add the plugins this script uses,
-% with all subfolders, explicitly.
+% In 'nogui' mode the cleanline plugin does not put its helper subfolders on
+% the path (hlp_varargin2struct). Add ONLY cleanline's folders: adding other
+% plugins with genpath (e.g. ICLabel's matconvnet tree) shadows their compiled
+% MEX files and breaks ICLabel.
 plugDir = fullfile(eeglab_path, 'plugins');
-for pat = {'cleanline*', 'clean_rawdata*', 'ICLabel*', 'firfilt*'}
-    d = dir(fullfile(plugDir, pat{1}));
-    for k = find([d.isdir])
-        addpath(genpath(fullfile(plugDir, d(k).name)));
-    end
+d = dir(fullfile(plugDir, 'cleanline*'));
+for k = find([d.isdir])
+    addpath(genpath(fullfile(plugDir, d(k).name)));
 end
 assert(exist('hlp_varargin2struct', 'file') > 0, ...
     'cleanline helpers not found under %s -- check the cleanline plugin folder', plugDir);
