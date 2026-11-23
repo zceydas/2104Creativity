@@ -28,7 +28,7 @@ addpath(eeglab_path);
 eeglab nogui;
 
 % ---- point these at your run ----
-OutputBase = '/data2/2104/source_data/outputs/RAT_preprocessing/run_20260810';
+OutputBase = '/data2/2104/source_data/outputs/RAT_preprocessing/run_20260810';  % match the run folder in RAT_preprocessing.m (run_20261123_ica1hz after re-preprocessing)
 OUT_CSV    = fullfile(OutputBase, 'QC_summary.csv');
 OUT_MAT    = fullfile(OutputBase, 'QC_summary.mat');
 

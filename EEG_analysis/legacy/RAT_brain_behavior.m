@@ -1,3 +1,7 @@
+% LEGACY - superseded by EEG_stats.Rmd (section 5). The primary test there is
+% frontal-midline theta (psilocybin - placebo) vs RAT accuracy (psilocybin - placebo),
+% not alpha referenced to the baseline session.
+
 % =====================================================================
 % RAT_brain_behavior.m
 % ---------------------------------------------------------------------

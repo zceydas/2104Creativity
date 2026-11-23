@@ -1,16 +1,21 @@
 # 2104 Creativity — EEG & Behavioral Analysis
 
-Analysis code for the 2104 Creativity study: a within-subject psilocybin
-experiment in which participants performed verbal creativity tasks (Remote
-Associates Test, RAT, and Alternate Uses Task, AUT) while EEG was recorded.
-Each participant completed three sessions — **Baseline** (always Session 1 /
-`ses-0`), and **Placebo** and **Psilocybin (10 mg/70 kg)** in a
-counterbalanced order across Sessions 2–3 (`ses-1`, `ses-2`). Condition order
-varies per participant and is defined in the allocation file, **not** by
-session number.
+Analysis code for the 2104 Creativity study. In this within-subject psilocybin
+experiment, participants performed verbal creativity tasks (Remote Associates
+Test, RAT, and Alternate Uses Task, AUT) while EEG was recorded.
 
-The repository is organized into two areas: EEG signal processing / analysis,
-and behavioral (task performance) analysis.
+Each participant completed three sessions:
+
+* **Baseline:** always Session 1 / `ses-0`. Working memory capacity (WMC) and
+  spontaneous eye blink rate (EBR) were measured here.
+* **Placebo** and **Psilocybin (10 mg/70 kg):** counterbalanced across
+  Sessions 2–3 (`ses-1`, `ses-2`). Condition order is defined per participant
+  in `Allocations.xlsx`, **not** by session number.
+
+**Primary contrast throughout: psilocybin vs placebo.** Baseline always comes
+first and carries practice effects (placebo exceeds baseline by about 0.4–0.7
+SD on RAT accuracy and AUT originality). It is therefore used as a covariate,
+not as a comparison condition.
 
 ---
 
@@ -18,156 +23,155 @@ and behavioral (task performance) analysis.
 
 ```
 2104Creativity/
-├── EEG_analysis/
-│   ├── RAT_preprocessing.m          # EEG preprocessing pipeline (BDF → cleaned .set)
-│   ├── build_QC_table.m             # Rebuild the QC summary table from processed files
-│   └── RAT_bandpower_analysis_1.m   # Thinking-window band-power analysis & figures
-└── BehavioralDataAnalysis/
-    ├── 2104Creativity.ipynb         # Behavioral analysis notebook (Python)
-    ├── classify_aut_all_items.py    # AUT response classification/scoring
-    ├── EBRCode_CS.m                 # (behavioral scoring — see note below)
-    ├── FlexibilityCalculator.m      # AUT flexibility scoring
-    ├── FullDataset.Rmd / .html      # Combined-dataset report (R Markdown)
-    └── SortAUTRATresults.m          # Organize/merge AUT & RAT behavioral results
+├── BehavioralDataAnalysis/
+│   ├── PrimaryAnalysis.Rmd          # MAIN behavioural analysis (R)
+│   ├── PROTOCOL_DEVIATIONS.md       # logged deviations and how they are handled
+│   ├── classify_aut_all_items.py    # AUT response -> category coding (LLM)
+│   ├── FlexibilityCalculator.m      # AUT flexibility (# categories per item)
+│   ├── FullDataset.Rmd / .nb.html   # legacy exploratory notebook (change scores)
+│   ├── 2104Creativity.ipynb         # legacy notebook (same content, with outputs)
+│   └── legacy/SortAUTRATresults.m   # superseded; row-misalignment risk
+└── EEG_analysis/
+    ├── RAT_preprocessing.m          # BDF -> cleaned .set (task switch: RAT / AUT)
+    ├── build_QC_table.m             # rebuild QC_summary.csv from PostICA sets
+    ├── RAT_eeg_features.m           # MAIN feature extraction (windows, ROIs, LZc, spectra)
+    ├── fit_aperiodic.py             # 1/f fitting of ROI spectra (FOOOF)
+    ├── EEG_stats.Rmd                # EEG statistics + brain-behaviour (R)
+    ├── utils/                       # event parsing, trial windows, Welch, Hilbert, LZ76
+    └── legacy/                      # RAT_bandpower_analysis_1.m, RAT_brain_behavior.m
 ```
 
 ---
 
-## EEG analysis (`EEG_analysis/`)
+## Behavioural analysis: `PrimaryAnalysis.Rmd`
 
-These scripts require **MATLAB** with **EEGLAB** on the path. Line-noise
-handling additionally uses the **zapline-plus** EEGLAB plugin (with a cleanline
-fallback if it is not installed). The spectral routines implement Welch's
-method locally, so the Signal Processing Toolbox is **not** required.
+Inputs (paths in the YAML header): `Data/Raw/EBRWMC_Updated.csv` (one row per
+participant × session), `Data/Raw/aut_all_items_coded.csv` (AUT item set per
+session), and optionally a trial-level RAT file.
 
-### `RAT_preprocessing.m`
-The main preprocessing pipeline. Batch-processes every RAT recording across all
-subjects and sessions, taking raw BioSemi `.bdf` files to cleaned, artifact-
-corrected `.set` files, and producing per-file quality-control (QC) outputs.
-
-Pipeline steps, in order:
-1. **Import** each `.bdf` (BioSemi) and look up channel locations.
-2. **Scalp-only selection** — keep the 64 scalp channels; drop the 8 external
-   (EXG) channels, which are not part of the analysis montage.
-3. **Downsample** to 512 Hz.
-4. **Line-noise removal** (early, rank-preserving cleanline pass at 60 Hz).
-5. **Bad-channel removal** via `clean_rawdata`/ASR — channels are removed but
-   **not yet interpolated**, so ICA runs on full-rank data.
-6. **Speech-aware ICA.** Because responses are spoken aloud, the speaking
-   periods (bracketed by the `speakcode`→`insightcode` markers) are excluded
-   from ICA training so jaw/muscle activity does not corrupt the decomposition.
-   ICLabel then flags and removes muscle, eye, and line-noise components.
-7. **Interpolate** the removed channels back and **average-reference** — done
-   *after* ICA to keep the decomposition full-rank.
-8. **Conditional final line-noise cleanup.** Any file still exceeding a 60 Hz
-   residual threshold is cleaned with **Zapline-plus** (adaptive, per-file);
-   clean files are left untouched.
-
-Outputs, per subject/session:
-- `PreICA_*.set`, `PostICA_*.set` — cleaned EEG at pre- and post-ICA stages.
-- `PSD_*.png` / `.fig` — power-spectral-density overlay across all pipeline
-  stages, for visual QC.
-- `PSDchan_*.png` — per-channel PSD diagnostic (written only for files with
-  residual line noise, to identify bad electrodes).
-- `QC_summary.csv` — one row per file with channel/sample/IC-removal counts and
-  line-noise metrics (see below).
-
-### `build_QC_table.m`
-Standalone scanner that **rebuilds `QC_summary.csv` from the saved
-`PostICA_*.set` files** without reprocessing. The preprocessing script writes
-the QC table as it runs, but a resumed/partial batch can truncate it; this
-script regenerates the complete, authoritative table by reading the metrics
-stored in each `.set` (channel and sample masks, IC classifications, events)
-and recomputing the residual line-noise numbers. Run it after any batch —
-partial or complete — to get the full table.
-
-Key QC columns: channels removed (and labels), % samples removed by ASR, data
-rank, IC counts (total / removed / muscle / eye / line), residual 60 Hz level,
-whether line-noise cleanup was applied, number of speech markers, and the
-condition-relevant `speech_aware_ICA` flag.
-
-### `RAT_bandpower_analysis_1.m`
-The main analysis: spectral power in the pre-speech **"thinking" window** of the
-RAT, compared across drug conditions within participant.
-
-- **Window definition.** For each trial, the thinking window runs from
-  `ideacode` (202, prompt onset) to `speakcode` (203, the keypress to respond),
-  with a **speech-prep buffer** trimmed off the end (default 0.5 s) to exclude
-  pre-articulatory motor preparation. Timeout trials (no `speakcode`) are
-  skipped.
-- **Condition mapping.** Sessions are mapped to Baseline / Placebo / Psilocybin
-  using the allocation spreadsheet (`Allocations.xlsx`), applying the
-  Session 1/2/3 → `ses-0/1/2` shift. Order is per-participant.
-- **Power.** Band power (delta, theta, alpha, beta, gamma) is computed per
-  channel per trial via Welch's method, averaged over trials.
-- **Statistics.** Paired within-subject comparison (Placebo vs Psilocybin) per
-  band, averaged over channels, with paired *t*, *p*, and Cohen's *dz*. The
-  contrast is configurable at the top of the script (e.g. Psilocybin vs
-  Baseline).
-- **Excluded sessions** (heavy channel/sample rejection, from QC review) are
-  listed near the top and skipped.
-
-Outputs (in an `analysis/` subfolder):
-- `bandpower_long.csv` — power per subject × session × condition × band × channel.
-- `bandpower_by_subject_condition.csv` — channel-averaged summary.
-- `placebo_vs_drug_paired.csv` — the paired statistics table.
-- `figures/` — condition-comparison spectrum, per-band paired-line plots, and
-  scalp topographies of the Psilocybin − Placebo difference (`.png` and `.fig`).
-
-> **Note:** the analysis script expects `Allocations.xlsx` on the path (columns:
-> Participant ID, Dose, Session). Update the `ALLOC_XLSX` and `OutputBase` paths
-> at the top of the script to match your environment.
+* **Model for each outcome** (placebo and psilocybin rows only):
+  `y ~ Dose * (EBR + WMC) + y_baseline + Period + (1 | Participant)`, plus
+  `ItemSet` for AUT outcomes.
+  * The two drug sessions used different AUT item sets, which differ by about
+    1 SD in originality.
+  * EBR and WMC are baseline values, standardized across participants.
+  * Outcomes are in baseline-SD units.
+* **Moderator outliers:** winsorized at ±3 SD (fixed in the header). Results
+  are also shown with raw and rank-normal moderators, and with
+  leave-one-participant-out stability.
+* **Primary outcomes:** RAT accuracy and AUT originality. Secondary outcomes
+  are BH-FDR corrected.
+* **Also included:**
+  * practice-effect table;
+  * fluency-adjusted flexibility and originality;
+  * insight analysis (dose × answer type: accurate vs inaccurate; "false
+    insight");
+  * carry-over check;
+  * exploratory inverted-U (Dose × EBR²);
+  * trial-level RAT models (accuracy, solution time, insight vs analytic),
+    which run when a trial file is supplied.
+* **Data handling:**
+  * `999` = missing.
+  * An insight mean of `0` means no trials of that type, so it is treated as
+    missing.
+  * AUT drug-session data for participants in `aut_exclude_ids` are removed
+    (see `PROTOCOL_DEVIATIONS.md`).
 
 ---
 
-## Behavioral analysis (`BehavioralDataAnalysis/`)
+## EEG analysis
 
-Scoring and analysis of task performance (RAT solutions, AUT responses).
-Mixed MATLAB / Python / R.
+Requires **MATLAB** + **EEGLAB** (clean_rawdata, ICLabel, cleanline,
+zapline-plus) for preprocessing and feature extraction. The aperiodic fitting
+needs Python with `fooof`; the statistics need R.
 
-> The descriptions below are inferred from filenames — **please verify and
-> expand** each with the specifics of what it computes and its inputs/outputs.
+### 1. `RAT_preprocessing.m`
 
-- **`2104Creativity.ipynb`** — main behavioral analysis notebook (Python):
-  loads scored responses and produces the behavioral results/figures.
-- **`classify_aut_all_items.py`** — classifies/scores AUT (Alternate Uses)
-  responses across all items (e.g. originality/category tagging).
-- **`FlexibilityCalculator.m`** — computes AUT *flexibility* (number of distinct
-  semantic categories used).
-- **`SortAUTRATresults.m`** — organizes and merges the raw AUT and RAT
-  behavioral output into analysis-ready tables.
-- **`EBRCode_CS.m`** — *[describe: what this scores/computes]*.
-- **`FullDataset.Rmd` / `FullDataset.html`** — R Markdown report combining the
-  full behavioral dataset (`.html` is the rendered output).
+1. Import BDF and keep the 64 scalp channels.
+2. Resample to 512 Hz.
+3. Narrow cleanline at 60 Hz.
+4. `clean_rawdata` channel and window rejection (channels are not
+   interpolated yet).
+5. **Speech-aware ICA:** trained on non-speech data, on a **1-Hz high-passed
+   copy**, with the weights applied to the 0.25-Hz data.
+6. ICLabel removal of muscle, eye and line components.
+7. Interpolate channels and average-reference.
+8. Conditional Zapline-plus.
+
+`TASK = 'RAT' | 'AUT'` selects the recordings. The AUT speech-marker codes
+must be filled in before running `AUT`. Output goes to a new run folder
+(`run_20261123_ica1hz`); earlier runs are kept.
+
+### 2. `RAT_eeg_features.m`
+
+Per trial (see `utils/rat_trial_windows.m`):
+
+| Window | Definition |
+|---|---|
+| `think` | prompt (202) + 0.5 s → keypress (203) − 0.5 s. Skips the visual evoked response and pre-articulatory preparation. |
+| `preresp` | last 2 s of the think window (response-locked) |
+| `fix` | pre-trial fixation (200 → 201), used as the task baseline |
+
+Windows shorter than 1 s, or containing a `boundary` (data removed by ASR),
+are dropped. Trials are numbered by their **original** position (via
+`EEG.urevent`) so they can be joined to trial-level behaviour.
+
+Features:
+
+* band power (absolute dB, and dB relative to the session's fixation
+  spectrum) per channel and per ROI. ROIs: FM = Fz/FCz/Cz; POST = posterior;
+  RTEMP = right temporal; ALL.
+* Lempel-Ziv complexity in fixed 2-s segments (Schartner et al. 2017
+  normalisation).
+* ROI spectra for aperiodic fitting.
+* A trial-level table.
+
+Set `ONLY_SUBJECTS` for a quick test run before the full batch.
+
+### 3. `fit_aperiodic.py`
+
+`python fit_aperiodic.py <features>/eeg_roi_spectra.csv` fits the aperiodic
+exponent and offset, and the theta and alpha peak power above the 1/f
+background, from 2–40 Hz.
+
+### 4. `EEG_stats.Rmd`
+
+* **Psilocybin vs placebo for each feature:** baseline covariate and period
+  are included.
+* **Primary feature:** frontal-midline theta during the think window,
+  relative to fixation. All other features are secondary, with BH-FDR.
+* **Brain–behaviour:** the psilocybin − placebo change in EEG features against
+  the psilocybin − placebo change in behaviour. The primary test is FM theta
+  vs RAT accuracy, reported with Spearman, Pearson, a Bayes factor and
+  leave-one-out stability.
+
+### Event codes (RAT)
+
+| Code | Name | Meaning |
+|---|---|---|
+| 200 | fixationstart | fixation onset |
+| 201 | fixationend | fixation offset |
+| 202 | ideacode | RAT prompt presented (thinking begins) |
+| 203 | speakcode | participant presses to respond aloud |
+| 204 | insightcode | insight rating begins (speech finished) |
 
 ---
 
-## Task event codes (EEG triggers)
+## Workflow
 
-Sent by the task during each RAT trial (see the task's `RATtrialstructure.m`):
+1. `RAT_preprocessing.m` → `build_QC_table.m` → review QC and set `EXCLUDE`.
+2. `RAT_eeg_features.m` (first with `ONLY_SUBJECTS`, then the full batch).
+3. `python fit_aperiodic.py .../features/eeg_roi_spectra.csv`
+4. Copy `features/` next to the behavioural data, then knit `EEG_stats.Rmd`.
+5. Knit `PrimaryAnalysis.Rmd` for the behavioural results.
 
-| Code | Name           | Meaning                                  |
-|------|----------------|------------------------------------------|
-| 200  | fixationstart  | fixation cross onset                     |
-| 201  | fixationend    | fixation offset                          |
-| 202  | ideacode       | RAT prompt presented (thinking begins)   |
-| 203  | speakcode      | participant presses to respond aloud     |
-| 204  | insightcode    | insight rating begins (speech finished)  |
+## Open items
 
-The **thinking window** analyzed in the EEG is **202 → 203**.
-
----
-
-## Typical workflow
-
-1. **Preprocess:** run `RAT_preprocessing.m` over the raw `.bdf` files
-   → cleaned `.set` files, PSD QC plots, and `QC_summary.csv`.
-2. **QC:** review `QC_summary.csv` (rebuild with `build_QC_table.m` if needed);
-   decide session exclusions on channel/sample rejection and residual line noise.
-3. **Analyze:** list exclusions in `RAT_bandpower_analysis_1.m`, set the
-   allocation and output paths, and run → statistics tables and figures.
-
-## Requirements
-- **MATLAB** (developed on R2024b) with **EEGLAB** (2024.2), plus the
-  **clean_rawdata**, **ICLabel**, **cleanline**, and **zapline-plus** plugins.
-- **Python** and **R** for the behavioral scripts (see individual files).
+* Trial-level RAT behaviour (per-session Excel files on SharePoint), which
+  enables the insight vs analytic and correct vs incorrect analyses (behaviour
+  and EEG).
+* AUT speech-marker codes, so the AUT EEG can be preprocessed (task-related
+  alpha, LZc during idea generation).
+* Cluster-based permutation statistics for topographies.
+* Human validation of LLM category coding on drug-session AUT items (baseline
+  brick: ICC 0.60–0.75 vs two human coders).

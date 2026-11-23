@@ -24,6 +24,30 @@ FIXATIONEND   = 201;
 IDEACODE      = 202;
 SPEAK_CODE    = 203;   % speech ONSET
 INSIGHT_CODE  = 204;   % insight rating begins -> speech is finished by here
+
+% --- Task selection ---------------------------------------------------
+% The same pipeline is meant to run on the AUT recordings. The AUT speech
+% markers must be filled in from the AUT task script before TASK = 'AUT'.
+TASK = 'RAT';
+switch TASK
+    case 'RAT'
+        FILE_GLOB = '*RAT*.bdf';
+    case 'AUT'
+        FILE_GLOB = '*AUT*.bdf';
+        SPEAK_CODE   = [];   % TODO: AUT code marking speech/response onset
+        INSIGHT_CODE = [];   % TODO: AUT code marking end of speech/response
+        if isempty(SPEAK_CODE) || isempty(INSIGHT_CODE)
+            error('Set the AUT speech onset/offset trigger codes before running TASK = ''AUT''.');
+        end
+    otherwise
+        error('Unknown TASK %s', TASK);
+end
+
+% --- ICA training filter ----------------------------------------------
+% ICA is trained on a 1-Hz high-passed COPY (better decompositions; Winkler
+% et al. 2015, Klug & Gramann 2021) and the weights are applied to the
+% analysis data, which keep the 0.25-Hz high-pass.
+ICA_HP_HZ = 1;
 LAGTIME       = 0.012; % marker lag (s); true speech onset assumed slightly earlier
 
 PRE_BUFFER_S  = 0.4;   % additional back-off before 203 for pre-articulatory EMG
@@ -72,7 +96,7 @@ PSD_CHANS    = 1:64;     % scalp channels only
 
 % Base directory that CONTAINS the sub_* folders, i.e. ...\source_data
 DIR = '/data2/2104/source_data';
-OutputBase = '/data2/2104/source_data/outputs/RAT_preprocessing/run_20260810';
+OutputBase = fullfile('/data2/2104/source_data/outputs', [TASK '_preprocessing'], 'run_20261123_ica1hz');  % new run folder: earlier runs are kept
 
 ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit/standard_BEM/elec/standard_1005.elc';
 
@@ -115,7 +139,7 @@ for xloop = 1:length(subs)
         end
 
         % grab the RAT bdf (glob avoids the sub_ vs sub- naming mismatch)
-        bdfFiles = dir(fullfile(eegFolder, '*RAT*.bdf'));
+        bdfFiles = dir(fullfile(eegFolder, FILE_GLOB));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, '.'));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, 'EMPTY', 'IgnoreCase', true));
         if isempty(bdfFiles)
@@ -237,7 +261,14 @@ for xloop = 1:length(subs)
                 warning('No speak markers (%d) in %s -- running ICA on full data.', ...
                         SPEAK_CODE, bdfName);
                 speechAware = false;
-                EEGtemp = pop_runica(EEGtemp,'icatype','runica','concatcond','off');
+                EEGtrain = pop_eegfiltnew(EEGtemp, 'locutoff', ICA_HP_HZ);
+                EEGtrain = pop_runica(EEGtrain,'icatype','runica','concatcond','off');
+                EEGtemp.icaweights  = EEGtrain.icaweights;
+                EEGtemp.icasphere   = EEGtrain.icasphere;
+                EEGtemp.icawinv     = EEGtrain.icawinv;
+                EEGtemp.icachansind = EEGtrain.icachansind;
+                EEGtemp = eeg_checkset(EEGtemp, 'ica');
+                clear EEGtrain
             else
                 speechAware = true;
                 reg = zeros(numel(speakIdx), 2);
@@ -267,6 +298,7 @@ for xloop = 1:length(subs)
                 end
 
                 EEGtrain = eeg_eegrej(EEGtemp, speechRegions);
+                EEGtrain = pop_eegfiltnew(EEGtrain, 'locutoff', ICA_HP_HZ);
                 EEGtrain = pop_runica(EEGtrain,'icatype','runica','concatcond','off');
 
                 EEGtemp.icaweights  = EEGtrain.icaweights;

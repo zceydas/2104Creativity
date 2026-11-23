@@ -1,3 +1,7 @@
+% LEGACY - superseded by RAT_eeg_features.m (features) + EEG_stats.Rmd (statistics).
+% Kept for reference: whole-scalp absolute band power, think window starting at
+% prompt onset, no boundary check, paired t-tests only.
+
 % =====================================================================
 % RAT_bandpower_analysis.m
 % ---------------------------------------------------------------------

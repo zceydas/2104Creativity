@@ -1,0 +1,235 @@
+---
+title: "2104 Creativity: RAT EEG statistics"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+params:
+  features_dir: "/Users/zsayali1/Documents/2104_Creativity/analysis/features"   # output of RAT_eeg_features.m + fit_aperiodic.py
+  behav_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
+  out_dir: "eeg_stats_outputs"
+  aut_exclude_ids: "16"   # same AUT protocol deviation as PrimaryAnalysis.Rmd
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(ggplot2); library(lme4); library(lmerTest)
+})
+dir.create(params$out_dir, showWarnings = FALSE, recursive = TRUE)
+f <- function(x) file.path(params$features_dir, x)
+```
+
+# Analysis plan
+
+This replaces the paired *t*-tests in `RAT_bandpower_analysis_1.m` and the
+baseline-referenced correlations in `RAT_brain_behavior.m`. It uses the same
+logic as `PrimaryAnalysis.Rmd`:
+
+* **Contrast:** psilocybin vs placebo, with each participant's baseline-session
+  value of the same feature as a covariate and session (period) as a
+  covariate.
+* **Primary EEG feature (RAT):** frontal-midline theta during the think window,
+  relative to pre-trial fixation. The introduction predicts this to decrease
+  under psilocybin and to track the RAT impairment.
+* **Secondary features** (BH-FDR across the family):
+  * posterior alpha (think window, relative to fixation);
+  * right-temporal alpha in the pre-response window;
+  * Lempel-Ziv complexity;
+  * the aperiodic exponent;
+  * periodic (above-1/f) theta and alpha peak power.
+* **Brain–behaviour (pre-specified):** the psilocybin − placebo change in
+  frontal-midline theta against the psilocybin − placebo change in RAT
+  accuracy. Spearman is primary, with Pearson, a Bayes factor and
+  leave-one-out stability alongside.
+
+# 1. Load
+
+```{r load}
+dose_of <- c(baseline = "Baseline", placebo = "Placebo", drug = "Psilocybin")
+prep <- function(d) d %>%
+  mutate(Participant.ID = factor(subjNum),
+         Dose = factor(dose_of[condition], levels = c("Baseline", "Placebo", "Psilocybin")),
+         Session = as.integer(sub("ses-", "", session)) + 1)   # ses-0 -> Session 1
+
+bp   <- prep(read.csv(f("eeg_session_bandpower.csv")))
+lzc  <- prep(read.csv(f("eeg_session_lzc.csv")))
+info <- prep(read.csv(f("eeg_session_info.csv")))
+ap   <- if (file.exists(f("eeg_aperiodic.csv"))) prep(read.csv(f("eeg_aperiodic.csv"))) else NULL
+
+behav <- read.csv(params$behav_file, check.names = TRUE)
+behav[behav == 999] <- NA
+behav <- behav %>%
+  mutate(Participant.ID = factor(Participant.ID),
+         Dose = factor(c("Baseline" = "Baseline", "Placebo" = "Placebo",
+                         "10mg/70kg" = "Psilocybin")[as.character(Dose)],
+                       levels = c("Baseline", "Placebo", "Psilocybin")))
+aut_excl <- trimws(strsplit(params$aut_exclude_ids, ",")[[1]])
+aut_vars <- grep("^AUT_", names(behav), value = TRUE)
+behav[behav$Participant.ID %in% aut_excl & behav$Dose != "Baseline", aut_vars] <- NA
+
+# Allocation check: EEG condition labels must agree with the behavioural file
+chk <- info %>% select(Participant.ID, Session, Dose_eeg = Dose) %>%
+  inner_join(behav %>% select(Participant.ID, Session, Dose_beh = Dose),
+             by = c("Participant.ID", "Session"))
+stopifnot(all(as.character(chk$Dose_eeg) == as.character(chk$Dose_beh)))
+nrow(chk)
+```
+
+# 2. Data quality by condition
+
+Usable think-window trials, thinking time and urevent availability. Large
+condition differences in trial counts or window length matter for
+interpretation.
+
+```{r qc}
+info %>% group_by(Dose) %>%
+  summarise(n_sessions = n(), think_trials = mean(n_think), preresp_trials = mean(n_preresp),
+            fix_trials = mean(n_fix), mean_think_s = mean(mean_think_s, na.rm = TRUE),
+            lz_segments = mean(n_lz_segments), urevent_ok = mean(urevent_ok))
+```
+
+# 3. Feature table
+
+```{r features}
+feat <- bind_rows(
+  bp %>% filter(window == "think",   roi == "FM",    band == "theta") %>%
+    transmute(Participant.ID, Dose, Session, feature = "FM theta (think, rel. fixation)", value = rel_fix_dB),
+  bp %>% filter(window == "think",   roi == "POST",  band == "alpha") %>%
+    transmute(Participant.ID, Dose, Session, feature = "Posterior alpha (think, rel. fixation)", value = rel_fix_dB),
+  bp %>% filter(window == "preresp", roi == "RTEMP", band == "alpha") %>%
+    transmute(Participant.ID, Dose, Session, feature = "R-temporal alpha (pre-response, rel. fixation)", value = rel_fix_dB),
+  bp %>% filter(window == "think",   roi == "FM",    band == "theta") %>%
+    transmute(Participant.ID, Dose, Session, feature = "FM theta (think, absolute dB)", value = power_dB),
+  lzc %>% filter(roi == "ALL") %>%
+    transmute(Participant.ID, Dose, Session, feature = "LZc (think, all channels)", value = lzc)
+)
+if (!is.null(ap)) feat <- bind_rows(feat,
+  ap %>% filter(window == "think", roi == "ALL") %>%
+    transmute(Participant.ID, Dose, Session, feature = "Aperiodic exponent (think, all)", value = exponent),
+  ap %>% filter(window == "fix", roi == "ALL") %>%
+    transmute(Participant.ID, Dose, Session, feature = "Aperiodic exponent (fixation, all)", value = exponent),
+  ap %>% filter(window == "think", roi == "FM") %>%
+    transmute(Participant.ID, Dose, Session, feature = "FM periodic theta (think, above 1/f)", value = theta_pw),
+  ap %>% filter(window == "think", roi == "POST") %>%
+    transmute(Participant.ID, Dose, Session, feature = "Posterior periodic alpha (think, above 1/f)", value = alpha_pw))
+
+primary_feature <- "FM theta (think, rel. fixation)"
+```
+
+# 4. Psilocybin vs placebo
+
+```{r models}
+fit_feature <- function(d) {
+  bl <- d %>% filter(Dose == "Baseline") %>% select(Participant.ID, BL = value)
+  dd <- d %>% filter(Dose != "Baseline") %>% droplevels() %>%
+    left_join(bl, by = "Participant.ID") %>%
+    mutate(BL_c = BL - mean(BL, na.rm = TRUE), Period = factor(Session)) %>%
+    filter(!is.na(value))
+  # Baseline covariate where available; participants without a usable baseline
+  # session are kept by fitting without it if too many are missing.
+  use_bl <- mean(!is.na(dd$BL_c)) > 0.8
+  form <- if (use_bl) value ~ Dose + BL_c + Period + (1 | Participant.ID)
+          else        value ~ Dose + Period + (1 | Participant.ID)
+  if (use_bl) dd <- filter(dd, !is.na(BL_c))
+  m <- lmer(form, data = dd)
+  s <- coef(summary(m))["DosePsilocybin", ]
+  means <- dd %>% group_by(Dose) %>% summarise(m = mean(value), .groups = "drop")
+  data.frame(placebo_mean = means$m[means$Dose == "Placebo"],
+             psilocybin_mean = means$m[means$Dose == "Psilocybin"],
+             estimate = s["Estimate"], se = s["Std. Error"], df = s["df"],
+             t = s["t value"], p = s["Pr(>|t|)"],
+             n_subj = n_distinct(dd$Participant.ID), baseline_covariate = use_bl)
+}
+
+res <- feat %>% group_by(feature) %>% group_modify(~ fit_feature(.x)) %>% ungroup() %>%
+  mutate(role = ifelse(feature == primary_feature, "primary", "secondary")) %>%
+  group_by(role) %>% mutate(p_fdr = ifelse(role == "secondary", p.adjust(p, "BH"), p)) %>%
+  ungroup() %>% arrange(role, p)
+res %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+write.csv(res, file.path(params$out_dir, "eeg_psilocybin_vs_placebo.csv"), row.names = FALSE)
+```
+
+```{r feature-plot, fig.width = 12, fig.height = 7}
+p_feat <- feat %>% filter(Dose != "Baseline") %>%
+  ggplot(aes(Dose, value, group = Participant.ID)) +
+  geom_line(alpha = 0.3) + geom_point(alpha = 0.6) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", colour = "firebrick", linewidth = 1.2) +
+  facet_wrap(~ feature, scales = "free_y", ncol = 3) +
+  labs(x = NULL, y = NULL) + theme_classic(base_size = 12)
+print(p_feat)
+ggsave(file.path(params$out_dir, "eeg_features_by_dose.png"), p_feat, width = 12, height = 7)
+```
+
+# 5. Brain–behaviour
+
+The psilocybin − placebo difference in each EEG feature, correlated across
+participants with the psilocybin − placebo difference in behaviour. The
+baseline session is not involved: subtracting placebo removes practice
+effects from both sides.
+
+```{r brain-behaviour}
+drug_minus_placebo <- function(d, value_col) {
+  d %>% filter(Dose %in% c("Placebo", "Psilocybin")) %>%
+    select(Participant.ID, Dose, v = all_of(value_col)) %>%
+    pivot_wider(names_from = Dose, values_from = v) %>%
+    transmute(Participant.ID, diff = Psilocybin - Placebo)
+}
+beh_vars <- intersect(c("RAT_Accuracy", "AUT_Originality", "AUT_Fluency", "AUT_Flexibility"), names(behav))
+beh_diff <- lapply(beh_vars, function(v) drug_minus_placebo(behav, v)); names(beh_diff) <- beh_vars
+
+bb_test <- function(feature_name, beh_name) {
+  e <- drug_minus_placebo(filter(feat, feature == feature_name), "value") %>% rename(eeg = diff)
+  j <- inner_join(e, beh_diff[[beh_name]], by = "Participant.ID") %>% filter(!is.na(eeg), !is.na(diff))
+  n <- nrow(j); if (n < 6) return(NULL)
+  sp <- cor.test(j$eeg, j$diff, method = "spearman", exact = FALSE)
+  pe <- cor.test(j$eeg, j$diff, method = "pearson")
+  bf <- tryCatch(BayesFactor::extractBF(BayesFactor::correlationBF(j$eeg, j$diff))$bf,
+                 error = function(e) NA_real_)
+  loo <- sapply(seq_len(n), function(k) cor(j$eeg[-k], j$diff[-k], method = "spearman"))
+  data.frame(feature = feature_name, behaviour = beh_name, n = n,
+             rho = unname(sp$estimate), p_spearman = sp$p.value,
+             r = unname(pe$estimate), p_pearson = pe$p.value, BF10 = bf,
+             loo_rho_min = min(loo), loo_rho_max = max(loo),
+             loo_sign_flip = sign(min(loo)) != sign(max(loo)))
+}
+
+primary_bb <- bb_test(primary_feature, "RAT_Accuracy")
+primary_bb %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+
+grid <- expand.grid(feature = unique(feat$feature), behaviour = beh_vars, stringsAsFactors = FALSE)
+bb <- bind_rows(lapply(seq_len(nrow(grid)), function(i) bb_test(grid$feature[i], grid$behaviour[i]))) %>%
+  mutate(primary = feature == primary_feature & behaviour == "RAT_Accuracy",
+         p_fdr = ifelse(primary, p_spearman, NA))
+bb$p_fdr[!bb$primary] <- p.adjust(bb$p_spearman[!bb$primary], "BH")
+write.csv(bb, file.path(params$out_dir, "eeg_brain_behaviour.csv"), row.names = FALSE)
+bb %>% arrange(!primary, p_spearman) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```
+
+```{r bb-plot, fig.width = 5.5, fig.height = 5}
+e <- drug_minus_placebo(filter(feat, feature == primary_feature), "value") %>% rename(eeg = diff)
+j <- inner_join(e, beh_diff[["RAT_Accuracy"]], by = "Participant.ID")
+p_bb <- ggplot(j, aes(eeg, diff)) + geom_point(size = 2.5) +
+  geom_smooth(method = "lm", colour = "black") +
+  labs(x = "FM theta change (psilocybin − placebo, dB)",
+       y = "RAT accuracy change (psilocybin − placebo)") +
+  theme_classic(base_size = 13)
+print(p_bb)
+ggsave(file.path(params$out_dir, "primary_brain_behaviour.png"), p_bb, width = 5.5, height = 5)
+```
+
+# 6. Not yet included
+
+* **Trial-level analyses** (correct vs incorrect, insight vs analytic) join
+  `eeg_trial_features.csv` to trial-level RAT behaviour by
+  `subject × session × trial`, once that file exists.
+* **AUT EEG** (task-related alpha, LZc during idea generation) needs the AUT
+  recordings preprocessed (`TASK = 'AUT'` in `RAT_preprocessing.m`, with the
+  AUT speech markers filled in).
+* **Topographies with cluster-based permutation statistics** (e.g. FieldTrip
+  `ft_freqstatistics`) on `eeg_channel_bandpower.csv`, in place of the
+  uncorrected descriptive maps.
+
+```{r session-info}
+sessionInfo()
+```
