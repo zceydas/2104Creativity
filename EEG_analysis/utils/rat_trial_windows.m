@@ -1,18 +1,7 @@
-function W = rat_trial_windows(codes, lats, isBoundary, trialNo, fs, C, P, nTrialsOrig)
+function W = rat_trial_windows(E, fs, C, P)
 % RAT_TRIAL_WINDOWS  Per-trial analysis windows for the RAT, in samples.
 %
-% For EVERY prompt onset (C.IDEA), responded or not:
-%   think   : thinking epoch after the prompt, [prompt + P.STIM_SKIP_S, end]
-%             end = keypress (C.SPEAK) - P.SPEECH_PREP_S   if the participant responded
-%                 = end of the response period              if not (timeout): the first
-%                   of C.RATE (rating screen), C.FIXSTART or the next C.IDEA, or
-%                   prompt + P.TIME_LIMIT_S if that is set (not NaN)
-%             The epoch is split at 'boundary' events (data removed by ASR); every
-%             unbroken piece >= P.MIN_WIN_S is kept (think_pieces, k x 2).
-%   preresp : last P.PRERESP_S s before keypress - P.SPEECH_PREP_S (responded
-%             trials only; must be unbroken)
-%   fix     : fixation before the prompt [C.FIXSTART + P.FIX_SKIP_S -> C.FIXEND]
-%             (must be unbroken)
+% E comes from eeg_event_codes(EEG, C.IDEA).
 %
 % Task structure (RATgame, RATtrialstructure.m / RATtask.m):
 %   200 fixation cross on -> 4-5 s -> 201 -> 202 immediately, words appear on the
@@ -22,98 +11,118 @@ function W = rat_trial_windows(codes, lats, isBoundary, trialNo, fs, C, P, nTria
 %   codes precede the 30 test trials, so the LAST P.N_TEST prompts in the
 %   original recording are the test trials.
 %
-% Output W: struct array, one element per prompt, with fields
-%   trial        original trial number (see eeg_event_codes)
-%   practice     true for practice prompts (excluded from all windows)
-%   test_trial   1..P.N_TEST test-trial number (NaN for practice); this is the
-%                presentation order, i.e. TrialNo in TestResults*.xlsx
-%   responded    true if a keypress followed the prompt before the next prompt
-%   rt_s         prompt -> keypress (s), NaN for timeouts
-%   think_pieces k x 2 [start end] samples (k = 0 if unusable)
-%   think_s      total analysed thinking time (s)
-%   think_status 'ok' | 'practice' | 'no_end' | 'too_long' | 'too_short' | 'fragmented'
-%   preresp, fix [start end] or [NaN NaN]
-ideaIx  = find(codes == C.IDEA);
-speakIx = find(codes == C.SPEAK);
-fsIx    = find(codes == C.FIXSTART);
-feIx    = find(codes == C.FIXEND);
-endCodes = [C.RATE C.FIXSTART C.IDEA];
-bLat    = sort(lats(isBoundary));
+% Events are assigned to trials through the ORIGINAL event sequence
+% (EEG.urevent): an event belongs to the trial of the last 202 before it. This
+% matters because ASR removes data together with the events inside it, so a
+% missing 202 must not make the next trial's 203 look like this trial's response.
+%
+% For every surviving TEST prompt:
+%   think   : [prompt + P.STIM_SKIP_S, end]
+%             end = keypress - P.SPEECH_PREP_S          if the participant responded
+%                 = prompt + P.TIME_LIMIT_S (deadline)  if they did not (capped by
+%                   the trial's rating / next-fixation marker if that comes first)
+%             split at 'boundary' events; unbroken pieces >= P.MIN_WIN_S are kept.
+%   preresp : last P.PRERESP_S s before keypress - P.SPEECH_PREP_S (unbroken)
+%   fix     : [this trial's 200 + P.FIX_SKIP_S, its 201] (unbroken)
+%
+% Output W (one element per surviving prompt):
+%   trial, practice, test_trial, responded, rt_s, think_pieces (k x 2),
+%   think_s, think_status, preresp, fix
+%   think_status: 'ok' | 'practice' | 'response_lost' (the trial had a response
+%   but its 203 was removed with the data, so the epoch end is unknown) |
+%   'bad_timing' (RT beyond the deadline) | 'too_short' | 'fragmented'
+codes = E.codes; lats = E.lats;
+ideaIx = find(codes == C.IDEA);
+bLat   = sort(lats(E.isBoundary));
+nPractice = max(0, E.nTrialsOrig - P.N_TEST);
+tol = round(0.5 * fs);                      % timing tolerance at the deadline
 
-if nargin < 8 || isnan(nTrialsOrig), nTrialsOrig = numel(ideaIx); end
-nPractice = max(0, nTrialsOrig - P.N_TEST);
-
-W = struct('trial', {}, 'practice', {}, 'test_trial', {}, 'responded', {}, 'rt_s', {}, 'think_pieces', {}, ...
-           'think_s', {}, 'think_status', {}, 'preresp', {}, 'fix', {});
+W = struct('trial', {}, 'practice', {}, 'test_trial', {}, 'responded', {}, 'rt_s', {}, ...
+           'think_pieces', {}, 'think_s', {}, 'think_status', {}, 'preresp', {}, 'fix', {});
 for a = 1:numel(ideaIx)
-    s0 = lats(ideaIx(a));
-    nextIdea = lats(ideaIx(lats(ideaIx) > s0));
-    if isempty(nextIdea), nextIdea = inf; else, nextIdea = nextIdea(1); end
-
-    w.trial = trialNo(ideaIx(a));
+    k  = ideaIx(a);
+    s0 = lats(k);
+    w.trial = E.trialNo(k);
     w.practice = w.trial <= nPractice;
     if w.practice, w.test_trial = NaN; else, w.test_trial = w.trial - nPractice; end
     w.responded = false; w.rt_s = NaN;
-    w.think_pieces = zeros(0, 2); w.think_s = 0; w.think_status = 'no_end';
+    w.think_pieces = zeros(0, 2); w.think_s = 0; w.think_status = 'ok';
     w.preresp = [NaN NaN]; w.fix = [NaN NaN];
 
-    % --- end of the thinking epoch
-    sp = lats(speakIx(lats(speakIx) > s0 & lats(speakIx) < nextIdea));
-    if ~isempty(sp)
-        sp = sp(1);
-        w.responded = true;
-        w.rt_s = (sp - s0) / fs;
-        t1 = sp - round(P.SPEECH_PREP_S * fs);
+    % ---- events of this trial (and the fixation that preceded it)
+    if E.haveUr
+        u  = E.evUr(k);
+        uNext = find(E.urCodes == C.IDEA & (1:numel(E.urCodes)) > u, 1);
+        if isempty(uNext), uNext = numel(E.urCodes) + 1; end
+        uPrev = find(E.urCodes == C.IDEA & (1:numel(E.urCodes)) < u, 1, 'last');
+        if isempty(uPrev), uPrev = 0; end
+        inTrial = E.evUr > u & E.evUr < uNext;
+        inFix   = E.evUr > uPrev & E.evUr < u;
+        origResp = any(E.urCodes(u+1:uNext-1) == C.SPEAK);
     else
-        e = lats(ismember(codes, endCodes) & lats > s0);
-        if isempty(e), t1 = NaN; else, t1 = min(e); end
-        % if the task's response time limit is known, end timeouts there
-        if isfield(P, 'TIME_LIMIT_S') && ~isnan(P.TIME_LIMIT_S)
-            t1 = min(t1, s0 + round(P.TIME_LIMIT_S * fs));
+        nextIdea = min([lats(ideaIx(lats(ideaIx) > s0)), inf]);
+        prevIdea = max([lats(ideaIx(lats(ideaIx) < s0)), -inf]);
+        inTrial = lats > s0 & lats < nextIdea;
+        inFix   = lats > prevIdea & lats < s0;
+        origResp = any(inTrial & codes == C.SPEAK);
+    end
+
+    % ---- fixation (practice included only so the loop stays simple; not used)
+    fS = lats(inFix & codes == C.FIXSTART); fE = lats(inFix & codes == C.FIXEND);
+    if ~isempty(fS) && ~isempty(fE)
+        f0 = round(fS(end) + P.FIX_SKIP_S * fs); f1 = round(fE(end));
+        if (f1 - f0) / fs >= P.MIN_FIX_S && ~any(bLat > f0 & bLat < f1)
+            w.fix = [f0 f1];
         end
     end
-    t0 = s0 + round(P.STIM_SKIP_S * fs);
 
     if w.practice
-        w.think_status = 'practice';
+        w.think_status = 'practice'; w.fix = [NaN NaN];
         W(end+1) = w; %#ok<AGROW>
         continue
     end
 
-    if ~isnan(t1)
-        if (t1 - s0) / fs > P.MAX_TRIAL_S
-            w.think_status = 'too_long';            % missing marker guard
-        elseif (t1 - t0) / fs < P.MIN_WIN_S
-            w.think_status = 'too_short';
+    % ---- end of the thinking epoch
+    t0 = round(s0 + P.STIM_SKIP_S * fs);
+    sp = lats(inTrial & codes == C.SPEAK);
+    if origResp && isempty(sp)
+        w.responded = true; w.think_status = 'response_lost';
+        W(end+1) = w; %#ok<AGROW>
+        continue
+    end
+    if ~isempty(sp)
+        sp = sp(1);
+        w.responded = true;
+        w.rt_s = (sp - s0) / fs;
+        if sp - s0 > P.TIME_LIMIT_S * fs + tol
+            w.think_status = 'bad_timing';
+            W(end+1) = w; %#ok<AGROW>
+            continue
+        end
+        t1 = round(sp - P.SPEECH_PREP_S * fs);
+    else
+        t1 = round(s0 + P.TIME_LIMIT_S * fs);
+        e = lats(inTrial & ismember(codes, [C.RATE C.FIXSTART]));
+        if ~isempty(e), t1 = min(t1, round(min(e))); end
+    end
+
+    if (t1 - t0) / fs < P.MIN_WIN_S
+        w.think_status = 'too_short';
+    else
+        pcs = split_at_boundaries(t0, t1, bLat, round(P.MIN_WIN_S * fs));
+        if isempty(pcs)
+            w.think_status = 'fragmented';
         else
-            pcs = split_at_boundaries(round(t0), round(t1), bLat, round(P.MIN_WIN_S * fs));
-            if isempty(pcs)
-                w.think_status = 'fragmented';
-            else
-                w.think_status = 'ok';
-                w.think_pieces = pcs;
-                w.think_s = sum(pcs(:,2) - pcs(:,1)) / fs;
-            end
+            w.think_pieces = pcs;
+            w.think_s = sum(pcs(:,2) - pcs(:,1)) / fs;
         end
     end
 
-    % --- response-locked window (responded trials, unbroken)
-    if w.responded && ~isnan(t1)
-        p0 = t1 - round(P.PRERESP_S * fs);
+    % ---- response-locked window (responded trials, unbroken)
+    if w.responded && strcmp(w.think_status, 'ok')
+        p0 = round(t1 - P.PRERESP_S * fs);
         if p0 >= t0 && ~any(bLat > p0 & bLat < t1)
-            w.preresp = [round(p0) round(t1)];
-        end
-    end
-
-    % --- fixation immediately preceding this prompt (unbroken)
-    prevIdea = lats(ideaIx(lats(ideaIx) < s0));
-    if isempty(prevIdea), prevIdea = -inf; else, prevIdea = prevIdea(end); end
-    fS = lats(fsIx(lats(fsIx) < s0 & lats(fsIx) > prevIdea));
-    fE = lats(feIx(lats(feIx) <= s0 & lats(feIx) > prevIdea));
-    if ~isempty(fS) && ~isempty(fE)
-        f0 = fS(end) + round(P.FIX_SKIP_S * fs); f1 = fE(end);   % skip cross-onset response
-        if f1 > f0 && (f1 - f0) / fs >= P.MIN_FIX_S && ~any(bLat > f0 & bLat < f1)
-            w.fix = [round(f0) round(f1)];
+            w.preresp = [p0 t1];
         end
     end
     W(end+1) = w; %#ok<AGROW>
@@ -122,8 +131,9 @@ end
 
 function pcs = split_at_boundaries(a, b, bLat, minLen)
 % Unbroken pieces of [a, b] between boundary events, each >= minLen samples.
-cuts = bLat(bLat > a & bLat < b);
-edges = [a, cuts; cuts, b]';            % one row per piece
+% Integer sample indices; the sample at a boundary belongs to the next piece.
+cuts = round(bLat(bLat > a & bLat < b));
+edges = [a, cuts; cuts - 1, b]';
 keep = (edges(:,2) - edges(:,1)) >= minLen;
 pcs = edges(keep, :);
 end
