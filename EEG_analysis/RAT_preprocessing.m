@@ -3,7 +3,7 @@ cd('/data2/2104')
 eeglab_path = '/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2'
 addpath(genpath('/home/zsayali1/eeglab_plugins/zapline-plus'));
 addpath(eeglab_path);
-eeglab;
+eeglab nogui;
 
 % Line Noise row = [0.8 1.0]: components ICA isolates as line noise are removed.
 ICLabel = [
@@ -105,7 +105,7 @@ OutputBase = fullfile('/data2/2104/source_data/outputs', [TASK '_preprocessing']
 ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit/standard_BEM/elec/standard_1005.elc';
 
 cd(eeglab_path);
-eeglab;
+eeglab nogui;
 
 if ~exist(OutputBase, 'dir'), mkdir(OutputBase); end
 
