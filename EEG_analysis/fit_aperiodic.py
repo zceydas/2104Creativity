@@ -36,6 +36,12 @@ def band_peak(peaks, lo, hi):
 
 def main(in_csv, out_csv):
     spec = pd.read_csv(in_csv)
+    # A session recorded in more than one file appears more than once per
+    # frequency: combine the files, weighting each by its number of trials.
+    spec["w"] = spec["n_trials"].clip(lower=1)
+    spec["pw"] = spec["power"] * spec["w"]
+    spec = (spec.groupby(KEYS + ["freq"], sort=False, as_index=False)[["pw", "w"]].sum()
+                .assign(power=lambda d: d["pw"] / d["w"]))
     rows = []
     for key, g in spec.groupby(KEYS, sort=False):
         g = g.sort_values("freq")
@@ -46,7 +52,12 @@ def main(in_csv, out_csv):
             rows.append(row)
             continue
         fm = FOOOF(**SETTINGS)
-        fm.fit(freqs[ok], power[ok], FREQ_RANGE)
+        try:
+            fm.fit(freqs[ok], power[ok], FREQ_RANGE)
+        except Exception as err:          # record the failure, keep going
+            row.update(fit_failed=str(err)[:120])
+            rows.append(row)
+            continue
         offset, exponent = fm.get_params("aperiodic_params")
         row.update(offset=offset, exponent=exponent,
                    r_squared=fm.get_params("r_squared"), fit_error=fm.get_params("error"),

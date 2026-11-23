@@ -108,13 +108,19 @@ Per trial (see `utils/rat_trial_windows.m`):
 
 | Window | Definition |
 |---|---|
-| `think` | prompt (202) + 0.5 s → keypress (203) − 0.5 s. Skips the visual evoked response and pre-articulatory preparation. |
-| `preresp` | last 2 s of the think window (response-locked) |
-| `fix` | pre-trial fixation (200 → 201), used as the task baseline |
+| `think_all` | Thinking epoch after **every** prompt: prompt (202) + 0.5 s → keypress (203) − 0.5 s if the participant responded, or → end of the response period if they didn't. The end of the response period is the rating screen (204), the next fixation (200), the next prompt, or `TIME_LIMIT_S` if set. |
+| `think_resp` | The same epochs, responded trials only. |
+| `preresp` | The last 2 s before keypress − 0.5 s (responded trials). |
+| `fix` | Pre-trial fixation (200 → 201), used as the task baseline. |
 
-Windows shorter than 1 s, or containing a `boundary` (data removed by ASR),
-are dropped. Trials are numbered by their **original** position (via
-`EEG.urevent`) so they can be joined to trial-level behaviour.
+* Thinking epochs are split at `boundary` events (data removed by ASR), and
+  every unbroken piece of at least 1 s is used.
+* Trials are numbered by their **original** position (via `EEG.urevent`), so
+  they can be joined to trial-level behaviour.
+* Every session is extracted. Exclusions are applied in `EEG_stats.Rmd`.
+* `eeg_session_info.csv` reports, per session: the number of prompts,
+  responses and usable epochs; the drop reasons (`too_short`, `fragmented`,
+  `no_end`, `too_long`); and the RTs.
 
 Features:
 
@@ -136,14 +142,24 @@ background, from 2–40 Hz.
 
 ### 4. `EEG_stats.Rmd`
 
-* **Psilocybin vs placebo for each feature:** baseline covariate and period
-  are included.
-* **Primary feature:** frontal-midline theta during the think window,
-  relative to fixation. All other features are secondary, with BH-FDR.
-* **Brain–behaviour:** the psilocybin − placebo change in EEG features against
-  the psilocybin − placebo change in behaviour. The primary test is FM theta
-  vs RAT accuracy, reported with Spearman, Pearson, a Bayes factor and
-  leave-one-out stability.
+* **Two complementary analyses of the thinking epoch:**
+  * **Analysis 1:** all trials, every session with usable data.
+  * **Analysis 2:** responded trials only, sessions with at least 10 usable
+    epochs.
+* **Data-quality rules,** fixed before the results were seen:
+  * Exclude a session if more than 16 of 64 channels were interpolated.
+  * Drop an ROI if more than half of its channels were interpolated.
+  * Trial minimums apply per window.
+  * Each session's exclusion and reason is written to `eeg_exclusions.csv`.
+  * Sessions with file names to confirm against the run sheets are flagged,
+    not excluded.
+* **Models:** psilocybin vs placebo for each feature, with baseline and
+  period as covariates.
+* **Primary feature:** frontal-midline theta, relative to fixation. All other
+  features are secondary, with BH-FDR.
+* **Brain–behaviour:** the psilocybin − placebo change in EEG features
+  against the psilocybin − placebo change in behaviour. The primary test is
+  FM theta vs RAT accuracy, in Analysis 1.
 
 ### Event codes (RAT)
 

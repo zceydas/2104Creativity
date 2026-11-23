@@ -5,39 +5,37 @@
 % RAT_preprocessing.m). Statistics are done in R (EEG_stats.Rmd) so that the
 % EEG uses the same models as the behavioural analysis.
 %
-% Replaces RAT_bandpower_analysis_1.m (now in legacy/). Changes:
-%   * Windows (see utils/rat_trial_windows.m)
-%       - think   : prompt + 0.5 s -> keypress - 0.5 s. Skips the visual
-%                   evoked response at prompt onset, which psilocybin alters.
-%       - preresp : last 2 s of the think window (response-locked).
-%       - fix     : pre-trial fixation (codes 200 -> 201) = task baseline.
-%       - Windows containing a 'boundary' (data removed by ASR) are dropped.
-%       - Minimum window = 1 s, so every Welch estimate has 1 Hz resolution.
-%   * Task-related power: think/preresp power relative to the session's mean
-%     fixation spectrum (dB), alongside absolute power. Psilocybin lowers
-%     power broadband, so absolute power alone confounds task effects with
-%     the drug's global spectral shift.
-%   * Regions of interest instead of the whole-scalp average:
-%       FM (frontal-midline: Fz FCz Cz)  -> theta, cognitive control
-%       POST (posterior)                 -> alpha
-%       RTEMP (right temporal)           -> pre-insight alpha (Jung-Beeman 2004)
-%       ALL (all scalp channels)
-%   * Lempel-Ziv complexity (Schartner et al. 2017 normalisation) in fixed
-%     2-s segments of the think window, so complexity is comparable across
-%     conditions despite different thinking times.
-%   * ROI spectra exported for aperiodic (1/f) fitting in Python
-%     (fit_aperiodic.py), separating periodic theta/alpha from the
-%     aperiodic exponent (an E/I-balance index).
-%   * Trial-level table keyed by ORIGINAL trial number (from EEG.urevent),
-%     for later joining with trial-level RAT behaviour (correct / insight).
+% Replaces RAT_bandpower_analysis_1.m (now in legacy/).
+%
+% Windows (utils/rat_trial_windows.m):
+%   think_all  : thinking epoch after EVERY prompt, responded or not:
+%                prompt + 0.5 s -> keypress - 0.5 s (responded) or -> end of the
+%                response period (timeouts). Analysis 1: all trials.
+%   think_resp : the same epochs, responded trials only. Analysis 2 (with the
+%                >= 10-trial rule applied in EEG_stats.Rmd).
+%   preresp    : last 2 s before keypress - 0.5 s (responded trials).
+%   fix        : pre-trial fixation (200 -> 201) = task baseline.
+%   Thinking epochs are split at 'boundary' events (data removed by ASR) and
+%   every unbroken piece >= 1 s is used, so a short cut no longer discards the
+%   whole trial. Minimum piece = 1 s = Welch window (1-Hz resolution).
+%
+% Features: absolute and fixation-relative band power per channel and per ROI
+% (FM = Fz FCz Cz; POST; RTEMP; ALL), Lempel-Ziv complexity in fixed 2-s
+% segments (Schartner et al. 2017), ROI spectra for aperiodic fitting
+% (fit_aperiodic.py), and a trial-level table keyed by the ORIGINAL trial
+% number (EEG.urevent) for joining with trial-level behaviour.
+%
+% Session exclusions are NOT applied here: every session is extracted and the
+% exclusion rules are applied in EEG_stats.Rmd (channels from QC_summary.csv,
+% trial counts from eeg_session_info.csv).
 %
 % Outputs (RESULTS_DIR):
 %   eeg_session_bandpower.csv  subject x session x window x ROI x band
 %   eeg_channel_bandpower.csv  same per channel (topographies)
-%   eeg_session_lzc.csv        subject x session x ROI
+%   eeg_session_lzc.csv        subject x session x window x ROI
 %   eeg_roi_spectra.csv        subject x session x window x ROI x freq
-%   eeg_trial_features.csv     subject x session x trial x ROI (think window)
-%   eeg_session_info.csv       trial counts / durations per session
+%   eeg_trial_features.csv     subject x session x trial x ROI (thinking epoch)
+%   eeg_session_info.csv       trial counts, drop reasons, durations per session
 % =====================================================================
 
 clearvars;
@@ -53,14 +51,16 @@ RESULTS_DIR = fullfile(OutputBase, 'features');
 if ~exist(RESULTS_DIR, 'dir'), mkdir(RESULTS_DIR); end
 
 % ---- event codes (task's RATtrialstructure.m) ----
-C.FIXSTART = 200; C.FIXEND = 201; C.IDEA = 202; C.SPEAK = 203;
+C.FIXSTART = 200; C.FIXEND = 201; C.IDEA = 202; C.SPEAK = 203; C.RATE = 204;
 
 % ---- window parameters ----
 P.STIM_SKIP_S   = 0.5;   % skip visual evoked response after prompt onset
 P.SPEECH_PREP_S = 0.5;   % trim pre-articulatory preparation before keypress
 P.MIN_WIN_S     = 1.0;   % = Welch window, so resolution is always 1 Hz
-P.MAX_THINK_S   = 60;    % set to the RAT response time limit; a missed 203 is
-                         % already handled (203 must come before the next 202)
+P.TIME_LIMIT_S  = NaN;   % RAT response time limit (s), if known: timeout epochs end
+                         % there; NaN = end at the next rating/fixation/prompt marker
+P.MAX_TRIAL_S   = 120;   % guard only: epochs longer than this indicate a missing
+                         % end-of-trial marker (set above the RAT time limit)
 P.PRERESP_S     = 2.0;   % response-locked window length
 P.MIN_FIX_S     = 1.0;
 
@@ -80,8 +80,10 @@ ROIS = struct( ...
 % ---- Lempel-Ziv ----
 LZ_SEG_S = 2.0;  LZ_NSHUF = 3;  rng(2104);
 
-% ---- sessions to EXCLUDE (from QC review) ----
-EXCLUDE = { 16,'ses-1'; 16,'ses-2'; 21,'ses-2'; 19,'ses-2'; 60,'ses-0' };
+% ---- sessions to skip entirely (unreadable / misfiled files only) ----
+% Data-quality exclusions are applied in EEG_stats.Rmd, not here.
+% Previous hand list: {16,'ses-1'; 16,'ses-2'; 21,'ses-2'; 19,'ses-2'; 60,'ses-0'}
+EXCLUDE = cell(0, 2);
 
 % ---- allocation: Session(1/2/3) -> EEG folder ses-(0/1/2) ----
 alloc = readtable(ALLOC_XLSX);
@@ -96,12 +98,11 @@ cond(contains(lower(allocDose),'baseline')) = "baseline";
 cond(contains(allocDose,'mg'))              = "drug";
 
 bandNames = string(BANDS(:,1))';
-allWins   = {'fix','think','preresp'};       % char field names for struct S
+allWins   = {'fix','think_all','think_resp','preresp'};
 
 % ---- quick test mode: process only these subject numbers ([] = all) ----
 ONLY_SUBJECTS = [];      % e.g. [5 10] for a first check before the full batch
 
-% accumulators (cell rows -> tables at the end)
 rowsBand = {}; rowsChan = {}; rowsLZ = {}; rowsSpec = {}; rowsTrial = {}; rowsInfo = {};
 
 sets = dir(fullfile(OutputBase, '**', 'PostICA_*.set'));
@@ -113,9 +114,8 @@ for i = 1:numel(sets)
     [~, subjectID] = fileparts(sesPath);
     subjNum = mod(str2double(regexp(subjectID,'\d+','match','once')), 10000);
     if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNum, ONLY_SUBJECTS), continue; end
-
-    if any(cellfun(@(n,s) n==subjNum && strcmp(s,sessionName), EXCLUDE(:,1), EXCLUDE(:,2)))
-        fprintf('  [skip QC] %s / %s\n', subjectID, sessionName); continue;
+    if ~isempty(EXCLUDE) && any(cellfun(@(n,s) n==subjNum && strcmp(s,sessionName), EXCLUDE(:,1), EXCLUDE(:,2)))
+        fprintf('  [skip] %s / %s\n', subjectID, sessionName); continue;
     end
     allocSessNum = str2double(regexp(sessionName,'\d+','match','once')) + 1;
     aRow = find(allocPID==subjNum & allocSes==allocSessNum, 1);
@@ -128,64 +128,65 @@ for i = 1:numel(sets)
         fs = EEG.srate;
         chans = 1:min(64, EEG.nbchan);
         labels = string({EEG.chanlocs(chans).labels});
+        X = EEG.data(chans, :);
 
         [codes, lats, isB, trialNo] = eeg_event_codes(EEG, C.IDEA);
         W = rat_trial_windows(codes, lats, isB, trialNo, fs, C, P);
 
-        % ROI channel indices for this file
         roiIdx = cell(1, numel(ROIS));
         for r = 1:numel(ROIS)
             if isempty(ROIS(r).chans), roiIdx{r} = 1:numel(chans);
             else, roiIdx{r} = find(ismember(lower(labels), lower(string(ROIS(r).chans))));
             end
             if numel(roiIdx{r}) < numel(ROIS(r).chans)
-                warning('  ROI %s: found %d of %d channels (labels: %s ...) -- check channel names', ...
-                    ROIS(r).name, numel(roiIdx{r}), numel(ROIS(r).chans), strjoin(labels(1:min(5,end)), ' '));
+                warning('  ROI %s: found %d of %d channels -- check channel names', ...
+                    ROIS(r).name, numel(roiIdx{r}), numel(ROIS(r).chans));
             end
         end
 
-        % ---- per-window spectra: trials x chan x freq (linear power)
+        % ---- trial sets (indices into W)
+        okThink = strcmp({W.think_status}, 'ok');
+        resp    = [W.responded];
+        idx.think_all  = find(okThink);
+        idx.think_resp = find(okThink & resp);
+        idx.preresp    = find(arrayfun(@(w) ~isnan(w.preresp(1)), W));
+        idx.fix        = find(arrayfun(@(w) ~isnan(w.fix(1)), W));
+
+        % ---- trial spectra: trials x chan x freq (linear power)
         S = struct();
-        for wc = allWins
-            wt = wc{1};
-            segs = reshape([W.(wt)], 2, [])';
-            ok = all(~isnan(segs), 2);
-            S.(wt).idx   = find(ok);               % index into W
-            S.(wt).trial = [W(ok).trial];
-            S.(wt).psd = trial_spectra(EEG.data(chans,:), segs(ok,:), fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
-        end
-        nFix = numel(S.fix.trial);
-        if nFix == 0
+        S.think_all.psd  = piece_spectra(X, {W(idx.think_all).think_pieces}, fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
+        S.think_resp.psd = S.think_all.psd(ismember(idx.think_all, idx.think_resp), :, :);
+        S.preresp.psd    = piece_spectra(X, arrayfun(@(w) w.preresp, W(idx.preresp), 'UniformOutput', false), fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
+        S.fix.psd        = piece_spectra(X, arrayfun(@(w) w.fix, W(idx.fix), 'UniformOutput', false), fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
+
+        if isempty(idx.fix)
             warning('  no usable fixation windows -- relative power will be NaN');
             fixMean = nan(numel(chans), numel(FGRID));
         else
-            fixMean = squeeze(mean(S.fix.psd, 1, 'omitnan'));        % chan x freq
-            if isvector(fixMean), fixMean = fixMean(:)'; end
+            fixMean = reshape(mean(S.fix.psd, 1, 'omitnan'), numel(chans), numel(FGRID));
         end
 
+        % ---- session-level band power and ROI spectra per window
         for wc = allWins
             wt = wc{1};
-            nT = numel(S.(wt).trial);
+            nT = numel(idx.(wt));
             if nT == 0, continue; end
-            M = squeeze(mean(S.(wt).psd, 1, 'omitnan'));            % chan x freq
-            if isvector(M), M = M(:)'; end
+            M = reshape(mean(S.(wt).psd, 1, 'omitnan'), numel(chans), numel(FGRID));
             for b = 1:numel(bandNames)
                 fb = FGRID >= BANDS{b,2}(1) & FGRID < BANDS{b,2}(2);
                 absCh = mean(M(:,fb), 2);
-                relCh = 10*log10(absCh ./ mean(fixMean(:,fb), 2));
+                fixCh = mean(fixMean(:,fb), 2);
                 for c = 1:numel(chans)
                     rowsChan(end+1,:) = {subjectID, subjNum, sessionName, thisCond, string(wt), ...
-                        labels(c), bandNames(b), 10*log10(absCh(c)), relCh(c), nT}; %#ok<SAGROW>
+                        labels(c), bandNames(b), 10*log10(absCh(c)), 10*log10(absCh(c)/fixCh(c)), nT}; %#ok<SAGROW>
                 end
                 for r = 1:numel(ROIS)
                     ci = roiIdx{r}; if isempty(ci), continue; end
-                    a = mean(absCh(ci)); f0 = mean(mean(fixMean(ci,fb), 2));
+                    a = mean(absCh(ci)); f0 = mean(fixCh(ci));
                     rowsBand(end+1,:) = {subjectID, subjNum, sessionName, thisCond, string(wt), ...
-                        string(ROIS(r).name), bandNames(b), 10*log10(a), 10*log10(a/f0), nT, ...
-                        numel(ci)}; %#ok<SAGROW>
+                        string(ROIS(r).name), bandNames(b), 10*log10(a), 10*log10(a/f0), nT, numel(ci)}; %#ok<SAGROW>
                 end
             end
-            % ROI spectra for aperiodic fitting
             for r = 1:numel(ROIS)
                 ci = roiIdx{r}; if isempty(ci), continue; end
                 spec = mean(M(ci,:), 1);
@@ -196,30 +197,31 @@ for i = 1:numel(sets)
             end
         end
 
-        % ---- trial-level ROI band power (think window, dB) + LZc
+        % ---- trial-level features + LZc (thinking epochs, all usable trials)
         segLen = round(LZ_SEG_S * fs);
-        lzSum = zeros(1, numel(ROIS)); lzN = 0;
-        thinkTrials = S.think.trial;
-        for t = 1:numel(thinkTrials)
-            w = W(S.think.idx(t));
-            % LZc on non-overlapping fixed-length segments of this think window
-            nSeg = floor((w.think(2) - w.think(1) + 1) / segLen);
-            lzTrial = nan(1, numel(ROIS));
-            if nSeg > 0
-                chLZ = zeros(numel(chans), nSeg);
-                for sg = 1:nSeg
-                    a0 = w.think(1) + (sg-1)*segLen;
-                    X = double(EEG.data(chans, a0:a0+segLen-1));
-                    for c = 1:numel(chans), chLZ(c,sg) = lzc_normalized(X(c,:), LZ_NSHUF); end
+        nAll = numel(idx.think_all);
+        lzTrial = nan(nAll, numel(ROIS)); nSegTrial = zeros(nAll, 1);
+        for t = 1:nAll
+            w = W(idx.think_all(t));
+            chLZ = [];
+            for pc = 1:size(w.think_pieces, 1)
+                p0 = w.think_pieces(pc,1); p1 = w.think_pieces(pc,2);
+                for sg = 1:floor((p1 - p0 + 1) / segLen)
+                    a0 = p0 + (sg-1)*segLen;
+                    seg = double(X(:, a0:a0+segLen-1));
+                    v = zeros(numel(chans), 1);
+                    for c = 1:numel(chans), v(c) = lzc_normalized(seg(c,:), LZ_NSHUF); end
+                    chLZ(:, end+1) = v; %#ok<AGROW>
                 end
+            end
+            nSegTrial(t) = size(chLZ, 2);
+            if nSegTrial(t) > 0
                 chMean = mean(chLZ, 2);
                 for r = 1:numel(ROIS)
-                    if ~isempty(roiIdx{r}), lzTrial(r) = mean(chMean(roiIdx{r})); end
+                    if ~isempty(roiIdx{r}), lzTrial(t, r) = mean(chMean(roiIdx{r})); end
                 end
-                lzSum = lzSum + lzTrial * nSeg; lzN = lzN + nSeg;
             end
-            Pt = squeeze(S.think.psd(t,:,:));                       % chan x freq
-            if isvector(Pt), Pt = Pt(:)'; end
+            Pt = reshape(S.think_all.psd(t,:,:), numel(chans), numel(FGRID));
             for r = 1:numel(ROIS)
                 ci = roiIdx{r}; if isempty(ci), continue; end
                 bp = nan(1, numel(bandNames));
@@ -228,24 +230,33 @@ for i = 1:numel(sets)
                     bp(b) = 10*log10(mean(mean(Pt(ci,fb), 2)));
                 end
                 rowsTrial(end+1,:) = [{subjectID, subjNum, sessionName, thisCond, ...
-                    thinkTrials(t), w.rt_s, w.think_s, string(ROIS(r).name)}, ...
-                    num2cell(bp), {lzTrial(r), nSeg}]; %#ok<SAGROW>
+                    w.trial, w.responded, w.rt_s, w.think_s, size(w.think_pieces,1), string(ROIS(r).name)}, ...
+                    num2cell(bp), {lzTrial(t, r), nSegTrial(t)}]; %#ok<SAGROW>
             end
         end
-        if lzN > 0
+        % session LZc: segment-weighted mean over trials, for both trial sets
+        isResp = ismember(idx.think_all, idx.think_resp)';
+        for wc = {'think_all', 'think_resp'}
+            sel = true(nAll, 1); if strcmp(wc{1}, 'think_resp'), sel = isResp; end
+            wts = nSegTrial .* sel;
+            if sum(wts) == 0, continue; end
             for r = 1:numel(ROIS)
-                rowsLZ(end+1,:) = {subjectID, subjNum, sessionName, thisCond, ...
-                    string(ROIS(r).name), lzSum(r)/lzN, lzN}; %#ok<SAGROW>
+                ok = wts > 0 & ~isnan(lzTrial(:, r));
+                if ~any(ok), continue; end
+                rowsLZ(end+1,:) = {subjectID, subjNum, sessionName, thisCond, string(wc{1}), ...
+                    string(ROIS(r).name), sum(lzTrial(ok, r) .* wts(ok)) / sum(wts(ok)), sum(wts)}; %#ok<SAGROW>
             end
         end
 
-        urOK = isfield(EEG,'urevent') && ~isempty(EEG.urevent);
         st = {W.think_status};
-        rowsInfo(end+1,:) = {subjectID, subjNum, sessionName, thisCond, numel(W), ...
-            sum([W.responded]), numel(S.think.trial), numel(S.preresp.trial), nFix, ...
-            mean([W.think_s], 'omitnan'), median([W.rt_s], 'omitnan'), max([W.rt_s]), ...
-            sum(strcmp(st,'boundary')), sum(strcmp(st,'too_short')), sum(strcmp(st,'too_long')), ...
-            lzN, urOK, string(setName)}; %#ok<SAGROW>
+        thinkS = [W(idx.think_all).think_s];
+        urOK = isfield(EEG,'urevent') && ~isempty(EEG.urevent);
+        rowsInfo(end+1,:) = {subjectID, subjNum, sessionName, thisCond, numel(W), sum(resp), ...
+            numel(idx.think_all), numel(idx.think_resp), numel(idx.preresp), numel(idx.fix), ...
+            mean(thinkS), sum(thinkS), median([W.rt_s], 'omitnan'), max([W.rt_s]), ...
+            sum(strcmp(st,'too_short')), sum(strcmp(st,'fragmented')), sum(strcmp(st,'no_end')), ...
+            sum(strcmp(st,'too_long')), sum(arrayfun(@(w) size(w.think_pieces,1) > 1, W)), ...
+            sum(nSegTrial), urOK, string(setName)}; %#ok<SAGROW>
     catch err
         warning('  failed on %s (%s)', setName, err.message);
     end
@@ -257,31 +268,40 @@ writetable(cell2table(rowsBand, 'VariableNames', [id, {'window','roi','band','po
     fullfile(RESULTS_DIR, 'eeg_session_bandpower.csv'));
 writetable(cell2table(rowsChan, 'VariableNames', [id, {'window','channel','band','power_dB','rel_fix_dB','n_trials'}]), ...
     fullfile(RESULTS_DIR, 'eeg_channel_bandpower.csv'));
-writetable(cell2table(rowsLZ, 'VariableNames', [id, {'roi','lzc','n_segments'}]), ...
+writetable(cell2table(rowsLZ, 'VariableNames', [id, {'window','roi','lzc','n_segments'}]), ...
     fullfile(RESULTS_DIR, 'eeg_session_lzc.csv'));
 writetable(cell2table(rowsSpec, 'VariableNames', [id, {'window','roi','freq','power','n_trials'}]), ...
     fullfile(RESULTS_DIR, 'eeg_roi_spectra.csv'));
-writetable(cell2table(rowsTrial, 'VariableNames', [id, {'trial','rt_s','think_s','roi'}, ...
+writetable(cell2table(rowsTrial, 'VariableNames', [id, {'trial','responded','rt_s','think_s','n_pieces','roi'}, ...
     cellstr("think_" + bandNames + "_dB"), {'lzc','n_lz_segments'}]), ...
     fullfile(RESULTS_DIR, 'eeg_trial_features.csv'));
-writetable(cell2table(rowsInfo, 'VariableNames', [id, {'n_prompts','n_responded','n_think', ...
-    'n_preresp','n_fix','mean_think_s','median_rt_s','max_rt_s','drop_boundary','drop_too_short', ...
-    'drop_too_long','n_lz_segments','urevent_ok','file'}]), ...
+writetable(cell2table(rowsInfo, 'VariableNames', [id, {'n_prompts','n_responded','n_think_all','n_think_resp', ...
+    'n_preresp','n_fix','mean_think_s','total_think_s','median_rt_s','max_rt_s', ...
+    'drop_too_short','drop_fragmented','drop_no_end','drop_too_long','n_split_trials', ...
+    'n_lz_segments','urevent_ok','file'}]), ...
     fullfile(RESULTS_DIR, 'eeg_session_info.csv'));
 fprintf('\nFeatures written to %s\nNext: python fit_aperiodic.py, then EEG_stats.Rmd\n', RESULTS_DIR);
 
 
 % =====================================================================
-function P = trial_spectra(data, segs, fs, winS, ovlp, fgrid)
-% PSD per trial window per channel, interpolated onto fgrid (1-Hz bins).
-% Returns trials x chans x freqs (linear power).
-nT = size(segs,1); nC = size(data,1);
+function P = piece_spectra(data, pieces, fs, winS, ovlp, fgrid)
+% PSD per trial on fgrid (linear power): trials x chans x freqs.
+% pieces{t} is a k x 2 matrix of [start end] samples; a trial's spectrum is the
+% length-weighted mean of its pieces' Welch spectra.
+nT = numel(pieces); nC = size(data, 1);
 P = nan(nT, nC, numel(fgrid));
 for t = 1:nT
-    X = data(:, segs(t,1):segs(t,2));
-    for c = 1:nC
-        [pxx, f] = local_welch(X(c,:), fs, winS, ovlp);
-        P(t,c,:) = interp1(f, pxx, fgrid, 'linear', NaN);
+    pc = pieces{t};
+    acc = zeros(nC, numel(fgrid)); wsum = 0;
+    for k = 1:size(pc, 1)
+        seg = data(:, pc(k,1):pc(k,2));
+        len = size(seg, 2);
+        for c = 1:nC
+            [pxx, f] = local_welch(seg(c,:), fs, winS, ovlp);
+            acc(c,:) = acc(c,:) + len * interp1(f, pxx, fgrid, 'linear', NaN);
+        end
+        wsum = wsum + len;
     end
+    if wsum > 0, P(t,:,:) = reshape(acc / wsum, 1, nC, numel(fgrid)); end
 end
 end
