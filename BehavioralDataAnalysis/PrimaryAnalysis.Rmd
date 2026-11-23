@@ -76,6 +76,14 @@ moderators <- c("EBR", "WMC")
 outcomes <- setdiff(names(df), c("Participant.ID", "Dose", "Session", moderators))
 outcomes
 
+# Insight ratings are Likert means per answer type (scale starts at 1). A value
+# of 0 means the participant had no trials of that type in that session (e.g.,
+# no incorrect answers), so the mean is undefined -> NA, not a rating of 0.
+insight_vars <- grep("_Insight$", outcomes, value = TRUE)
+n_zero <- sapply(df[insight_vars], function(x) sum(x == 0, na.rm = TRUE))
+n_zero
+df[insight_vars] <- lapply(df[insight_vars], function(x) replace(x, x == 0, NA))
+
 # Protocol deviations: AUT drug-session data removed for these participants.
 # Subject 16 received the bottle/cord/paperclip item set in BOTH drug sessions
 # (Session 2 psilocybin, Session 3 placebo); about a third of the Session 3
@@ -396,7 +404,78 @@ if (!is.na(params$insight_threshold)) {
 }
 ```
 
-# 8. Exploratory: inverted-U (Dose × EBR²)
+# 8. Insight: does psilocybin change how "insightful" solutions feel?
+
+Session-level insight ratings (Likert, raw units) are split by answer type:
+accurate, inaccurate (wrong answer given) and no answer. Two questions:
+
+1. **Overall insight:** does psilocybin change insight ratings for each answer
+   type? (These are also in the secondary table in 5b, in baseline-SD units.)
+2. **False insight:** does psilocybin raise insight ratings for *wrong* answers
+   more than for correct ones, i.e., shrink the usual gap between accurate and
+   inaccurate insight (McGovern et al., 2024, Commun Psychol)? Tested as the
+   `Dose × AnswerType` interaction, and equivalently as a change in the
+   accurate − inaccurate "insight gap".
+
+Trial-level data (Section 7) will allow the stronger test: the proportion of
+correct solutions reached by insight vs analysis.
+
+```{r insight}
+ins_long <- df %>%
+  select(Participant.ID, Dose, Session,
+         Accurate = RAT_Accurate_Insight, Inaccurate = RAT_Inaccurate_Insight) %>%
+  pivot_longer(c(Accurate, Inaccurate), names_to = "AnswerType", values_to = "Insight")
+
+ins_bl <- ins_long %>% filter(Dose == "Baseline") %>%
+  select(Participant.ID, AnswerType, Insight_BL = Insight)
+
+ins_drug <- ins_long %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  left_join(ins_bl, by = c("Participant.ID", "AnswerType")) %>%
+  mutate(Period = factor(Session), AnswerType = factor(AnswerType),
+         Insight_BL_c = Insight_BL - mean(Insight_BL, na.rm = TRUE))
+
+# Descriptives (raw Likert means)
+ins_long %>% group_by(Dose, AnswerType) %>%
+  summarise(mean = mean(Insight, na.rm = TRUE), sd = sd(Insight, na.rm = TRUE),
+            n = sum(!is.na(Insight)), .groups = "drop")
+
+m_ins <- lmer(Insight ~ Dose * AnswerType + Insight_BL_c + Period + (1 | Participant.ID),
+              data = ins_drug)
+summary(m_ins)$coefficients
+anova(m_ins)
+emmeans(m_ins, revpairwise ~ Dose | AnswerType)$contrasts
+
+# Insight gap (accurate - inaccurate) per session
+gap <- df %>%
+  transmute(Participant.ID, Dose, Session,
+            Gap = RAT_Accurate_Insight - RAT_Inaccurate_Insight)
+gap_drug <- gap %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  left_join(gap %>% filter(Dose == "Baseline") %>% select(Participant.ID, Gap_BL = Gap),
+            by = "Participant.ID") %>%
+  left_join(mods %>% select(Participant.ID, EBR_win, WMC_win), by = "Participant.ID") %>%
+  mutate(Period = factor(Session), Gap_BL_c = Gap_BL - mean(Gap_BL, na.rm = TRUE))
+m_gap <- lmer(Gap ~ Dose + Gap_BL_c + Period + (1 | Participant.ID), data = gap_drug)
+summary(m_gap)$coefficients
+m_gap_mod <- lmer(Gap ~ Dose * (EBR_win + WMC_win) + Gap_BL_c + Period + (1 | Participant.ID),
+                  data = gap_drug)
+summary(m_gap_mod)$coefficients
+
+write.csv(as.data.frame(summary(m_ins)$coefficients),
+          file.path(params$out_dir, "insight_doseXanswertype.csv"))
+```
+
+```{r insight-fig, fig.width = 7, fig.height = 4.5}
+p_ins <- ins_long %>% filter(!is.na(Insight)) %>%
+  ggplot(aes(Dose, Insight, colour = AnswerType, group = AnswerType)) +
+  stat_summary(fun.data = mean_se, position = position_dodge(0.3), size = 0.6) +
+  stat_summary(fun = mean, geom = "line", position = position_dodge(0.3)) +
+  labs(y = "Mean insight rating", x = NULL, colour = "Answer") +
+  theme_classic(base_size = 14)
+print(p_ins)
+ggsave(file.path(params$out_dir, "insight_by_dose.png"), p_ins, width = 7, height = 4.5)
+```
+
+# 9. Exploratory: inverted-U (Dose × EBR²)
 
 Reported as exploratory only. With n ≈ 30 this test has low power.
 
@@ -408,7 +487,7 @@ for (o in primary) {
 }
 ```
 
-# 9. Carry-over check (sequence)
+# 10. Carry-over check (sequence)
 
 In a 2-period crossover, a sequence effect signals carry-over or expectancy
 differences between those who got psilocybin first and those who got placebo
