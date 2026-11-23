@@ -5,7 +5,8 @@ output:
     toc: true
     toc_float: true
 params:
-  data_file: "/Users/zsayali1/Documents/2104_Creativity/EBRWMC_Updated.csv"
+  data_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
+  aut_items_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/aut_all_items_coded.csv"  # gives the AUT item set per session
   rat_trial_file: ""            # optional trial-level RAT file (see Section 7)
   out_dir: "analysis_outputs"
   winsor_z: 3                   # moderator winsorizing threshold (SD), fixed a priori
@@ -39,6 +40,9 @@ Psilocybin (10 mg/70 kg) are counterbalanced over Sessions 2–3.
   * `EBR` and `WMC` are **baseline-session** values. They are between-subject
     moderators, standardized across participants.
   * `Period` (Session 2 vs 3) absorbs order/practice effects.
+  * AUT models also include `ItemSet`, the item set given in that session
+    (book/tincan/towel vs bottle/cord/paperclip), because item difficulty
+    differs between sets.
 * **Outcome scaling:** each outcome is expressed in baseline-session SD units, so
   coefficients read as "baseline SDs".
 * **Moderator outliers:** a rule fixed in the YAML header, applied identically to
@@ -137,6 +141,23 @@ drug <- df %>%
            (Dose == "Psilocybin" & Session == 2) | (Dose == "Placebo" & Session == 3),
            "PsiFirst", "PlaFirst")))
 
+# AUT item sets differ between the two drug sessions (counterbalanced), so the
+# set a participant received in that session enters the AUT models as a covariate.
+has_itemset <- nzchar(params$aut_items_file) && file.exists(params$aut_items_file)
+if (has_itemset) {
+  item_sets <- read.csv(params$aut_items_file) %>%
+    group_by(Participant.ID = factor(Subject), Session = as.integer(Session)) %>%
+    summarise(ItemSet = paste(sort(unique(tolower(trimws(item)))), collapse = ","),
+              .groups = "drop")
+  drug <- drug %>% left_join(item_sets, by = c("Participant.ID", "Session")) %>%
+    mutate(ItemSet = factor(ItemSet))
+  print(with(drug, table(ItemSet, Dose, useNA = "ifany")))
+  # Participants who received the same item set in both drug sessions
+  print(drug %>% group_by(Participant.ID) %>%
+          filter(n_distinct(ItemSet, na.rm = TRUE) == 1, sum(!is.na(ItemSet)) == 2) %>%
+          distinct(Participant.ID, ItemSet))
+}
+
 # Default treatment coding: Placebo is the reference level -> term "DosePsilocybin"
 with(drug, table(Dose, Period))
 ```
@@ -171,9 +192,12 @@ fit_outcome <- function(outcome, mod_version = "win", data = drug,
   bl  <- paste0(outcome, "_BL")
   rhs <- paste0("Dose * (", ebr, " + ", wmc, ") + ", bl, " + Period")
   if (!is.null(extra_terms)) rhs <- paste(rhs, "+", extra_terms)
+  use_set <- has_itemset && startsWith(outcome, "AUT_")
+  if (use_set) rhs <- paste(rhs, "+ ItemSet")
   f <- as.formula(paste(outcome, "~", rhs, "+ (1 | Participant.ID)"))
   dat <- data %>% filter(!is.na(.data[[outcome]]), !is.na(.data[[bl]]),
                          !is.na(.data[[ebr]]), !is.na(.data[[wmc]]))
+  if (use_set) dat <- dat %>% filter(!is.na(ItemSet)) %>% droplevels()
   m <- lmer(f, data = dat, REML = TRUE)
   attr(m, "n_subj") <- n_distinct(dat$Participant.ID)
   m
