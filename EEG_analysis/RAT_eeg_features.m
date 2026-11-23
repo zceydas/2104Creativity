@@ -53,7 +53,7 @@ addpath(fullfile(fileparts(mfilename('fullpath')), 'utils'));
 eeglab nogui;
 
 % ---- paths ----
-OutputBase  = '/data2/2104/source_data/outputs/RAT_preprocessing/run_20260810';  % switch to run_20261123_ica1hz after re-preprocessing
+OutputBase  = '/data2/2104/source_data/outputs/RAT_preprocessing/run_20261123_ica1hz';  % new preprocessing (flagged, not cut); old run: run_20260810
 ALLOC_XLSX  = '/data2/2104/AnalysisScripts/Allocations.xlsx';
 RESULTS_DIR = fullfile(OutputBase, 'features');
 if ~exist(RESULTS_DIR, 'dir'), mkdir(RESULTS_DIR); end
