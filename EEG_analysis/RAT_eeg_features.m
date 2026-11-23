@@ -59,7 +59,8 @@ C.FIXSTART = 200; C.FIXEND = 201; C.IDEA = 202; C.SPEAK = 203;
 P.STIM_SKIP_S   = 0.5;   % skip visual evoked response after prompt onset
 P.SPEECH_PREP_S = 0.5;   % trim pre-articulatory preparation before keypress
 P.MIN_WIN_S     = 1.0;   % = Welch window, so resolution is always 1 Hz
-P.MAX_THINK_S   = 15;    % guard against a missed 203
+P.MAX_THINK_S   = 60;    % set to the RAT response time limit; a missed 203 is
+                         % already handled (203 must come before the next 202)
 P.PRERESP_S     = 2.0;   % response-locked window length
 P.MIN_FIX_S     = 1.0;
 
@@ -239,9 +240,12 @@ for i = 1:numel(sets)
         end
 
         urOK = isfield(EEG,'urevent') && ~isempty(EEG.urevent);
+        st = {W.think_status};
         rowsInfo(end+1,:) = {subjectID, subjNum, sessionName, thisCond, numel(W), ...
             sum([W.responded]), numel(S.think.trial), numel(S.preresp.trial), nFix, ...
-            mean([W.think_s], 'omitnan'), lzN, urOK}; %#ok<SAGROW>
+            mean([W.think_s], 'omitnan'), median([W.rt_s], 'omitnan'), max([W.rt_s]), ...
+            sum(strcmp(st,'boundary')), sum(strcmp(st,'too_short')), sum(strcmp(st,'too_long')), ...
+            lzN, urOK, string(setName)}; %#ok<SAGROW>
     catch err
         warning('  failed on %s (%s)', setName, err.message);
     end
@@ -261,7 +265,8 @@ writetable(cell2table(rowsTrial, 'VariableNames', [id, {'trial','rt_s','think_s'
     cellstr("think_" + bandNames + "_dB"), {'lzc','n_lz_segments'}]), ...
     fullfile(RESULTS_DIR, 'eeg_trial_features.csv'));
 writetable(cell2table(rowsInfo, 'VariableNames', [id, {'n_prompts','n_responded','n_think', ...
-    'n_preresp','n_fix','mean_think_s','n_lz_segments','urevent_ok'}]), ...
+    'n_preresp','n_fix','mean_think_s','median_rt_s','max_rt_s','drop_boundary','drop_too_short', ...
+    'drop_too_long','n_lz_segments','urevent_ok','file'}]), ...
     fullfile(RESULTS_DIR, 'eeg_session_info.csv'));
 fprintf('\nFeatures written to %s\nNext: python fit_aperiodic.py, then EEG_stats.Rmd\n', RESULTS_DIR);
 
