@@ -116,6 +116,9 @@ else
     warning('zapline-plus NOT on path -- flagged files will fall back to wide cleanline.');
 end
 
+% quick test mode: preprocess only these subject numbers ([] = all)
+ONLY_SUBJECTS = [];      % e.g. [10] for a first check before the full batch
+
 % batch QC accumulator: one row per processed file
 QC = struct([]);
 
@@ -128,6 +131,8 @@ for xloop = 1:length(subs)
 
     subjectID = subs(xloop).name;                 % e.g. sub_21040010
     subjectfolder = fullfile(DIR, subjectID);
+    subjNumLoop = mod(str2double(regexp(subjectID, '\d+', 'match', 'once')), 10000);
+    if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNumLoop, ONLY_SUBJECTS), continue; end
 
     % iterate sessions 0 through 2
     for sess = 0:2
