@@ -1,7 +1,12 @@
 ---
-title: "R Notebook"
+title: "2104 Creativity: exploratory notebook (legacy)"
 output: html_notebook
 ---
+
+> **Legacy / exploratory.** These models use change-from-baseline scores, which
+> confound between-subject predictors (EBR, WMC) with baseline level. The
+> primary analysis is now `PrimaryAnalysis.Rmd`. This notebook is kept as a
+> record and has been patched only so that it runs from a fresh R session.
 
 This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
 
@@ -21,9 +26,14 @@ summary(df)
 
 # we use EBR as an individual variability measure for creativity: https://www.sciencedirect.com/science/article/pii/S0010027710000715?via%3Dihub
 
-# Load libraries
+# Load libraries (all up front so the notebook runs from a fresh session)
 library(ggplot2)
 library(ggpubr)
+library(dplyr)
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(patchwork)
 
 
 
@@ -753,7 +763,7 @@ plot_dose_by_ebr_group_clean <- function(data, outcome, id_var = "Participant.ID
     theme(legend.position = "none")
 }
 
-p_full  <- plot_dose_by_ebr_group(df_diff, "AUT_Originality")
+p_full  <- plot_dose_ebr_interaction(df_diff, "AUT_Originality")
 p_clean <- plot_dose_by_ebr_group_clean(df_diff_no, "AUT_Originality")
 
 library(patchwork)

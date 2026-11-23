@@ -1,3 +1,7 @@
+% LEGACY - superseded by PrimaryAnalysis.Rmd. Do not use: it subtracts rows by
+% position after innerjoin (which sorts by key), so rows can be misaligned
+% unless AUTRAT.csv is already sorted by ParticipantID.
+
 T = readtable('/Users/zsayali1/Documents/2104_Creativity/AUTRAT.csv');
 
 Baseline=T(strcmp(T.Dose,'Baseline'),:)
