@@ -24,7 +24,8 @@ function W = rat_trial_windows(E, fs, C, P)
 %             excluded intervals (E.bad: 'boundary' cuts or stretches flagged bad)
 %             are cut out; remaining pieces >= P.MIN_WIN_S are kept.
 %   preresp : last P.PRERESP_S s before keypress - P.SPEECH_PREP_S (unbroken)
-%   fix     : [this trial's 200 + P.FIX_SKIP_S, its 201] (unbroken)
+%   fix     : [this trial's 200 + P.FIX_SKIP_S, its 201], flagged stretches cut
+%             out; k x 2 pieces >= P.MIN_FIX_S (empty if none)
 %
 % Output W (one element per surviving prompt):
 %   trial, practice, test_trial, responded, rt_s, think_pieces (k x 2),
@@ -51,7 +52,7 @@ for a = 1:numel(ideaIx)
     if w.practice, w.test_trial = NaN; else, w.test_trial = w.trial - nPractice; end
     w.responded = false; w.rt_s = NaN;
     w.think_pieces = zeros(0, 2); w.think_s = 0; w.think_status = 'ok';
-    w.preresp = [NaN NaN]; w.fix = [NaN NaN];
+    w.preresp = [NaN NaN]; w.fix = zeros(0, 2);
 
     % ---- events of this trial (and the fixation that preceded it)
     if E.haveUr
@@ -75,13 +76,16 @@ for a = 1:numel(ideaIx)
     fS = lats(inFix & codes == C.FIXSTART); fE = lats(inFix & codes == C.FIXEND);
     if ~isempty(fS) && ~isempty(fE)
         f0 = round(fS(end) + P.FIX_SKIP_S * fs); f1 = round(fE(end));
-        if (f1 - f0) / fs >= P.MIN_FIX_S && ~overlaps(bad, f0, f1)
-            w.fix = [f0 f1];
+        if (f1 - f0) / fs >= P.MIN_FIX_S
+            % like the thinking epoch: cut out flagged stretches, keep clean
+            % pieces >= P.MIN_FIX_S (eye movements around word onset otherwise
+            % cost whole fixation windows)
+            w.fix = split_excluding(f0, f1, bad, round(P.MIN_FIX_S * fs));
         end
     end
 
     if w.practice
-        w.think_status = 'practice'; w.fix = [NaN NaN];
+        w.think_status = 'practice'; w.fix = zeros(0, 2);
         W(end+1) = w; %#ok<AGROW>
         continue
     end

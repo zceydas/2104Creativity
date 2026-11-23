@@ -163,14 +163,14 @@ for i = 1:numel(sets)
         idx.think_all  = find(okThink);
         idx.think_resp = find(okThink & resp);
         idx.preresp    = find(arrayfun(@(w) ~isnan(w.preresp(1)), W));
-        idx.fix        = find(arrayfun(@(w) ~isnan(w.fix(1)), W));
+        idx.fix        = find(arrayfun(@(w) ~isempty(w.fix), W));
 
         % ---- trial spectra: trials x chan x freq (linear power)
         S = struct();
         S.think_all.psd  = piece_spectra(X, {W(idx.think_all).think_pieces}, fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
         S.think_resp.psd = S.think_all.psd(ismember(idx.think_all, idx.think_resp), :, :);
         S.preresp.psd    = piece_spectra(X, arrayfun(@(w) w.preresp, W(idx.preresp), 'UniformOutput', false), fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
-        S.fix.psd        = piece_spectra(X, arrayfun(@(w) w.fix, W(idx.fix), 'UniformOutput', false), fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
+        S.fix.psd        = piece_spectra(X, {W(idx.fix).fix}, fs, WELCH_WIN_S, WELCH_OVLP, FGRID);
 
         if isempty(idx.fix)
             warning('  no usable fixation windows -- relative power will be NaN');
