@@ -43,6 +43,10 @@ switch TASK
         error('Unknown TASK %s', TASK);
 end
 
+% --- Bad-window criterion (flagged, not removed; see Step 6) -----------
+WINDOW_CRIT     = 0.25;      % max fraction of bad channels in a window
+WINDOW_CRIT_TOL = [-Inf 7];  % power z-score tolerances
+
 % --- ICA training filter ----------------------------------------------
 % ICA is trained on a 1-Hz high-passed COPY (better decompositions; Winkler
 % et al. 2015, Klug & Gramann 2021) and the weights are applied to the
@@ -197,16 +201,27 @@ for xloop = 1:length(subs)
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '3 line-noise removed';
 
             %% Step 6: Remove bad channels (do NOT interpolate yet -- keeps ICA full-rank)
+            % ASR repairs bursts in place (BurstRejection off). Bad time windows are
+            % NOT cut out: cutting deletes the event markers inside them (whole RAT
+            % trials were lost when a 202/203 fell in a cut, and psilocybin sessions
+            % lose ~2-3x more data). Instead the same window criterion is computed and
+            % stored as a mask (EEG.etc.bad_sample_mask, true = bad); the timeline and
+            % every marker stay intact, and analyses skip the masked samples.
+            rng(2104);                                   % RANSAC channel check is random
             EEG = pop_clean_rawdata(EEG,...
                 'FlatlineCriterion',5,...
                 'ChannelCriterion',0.8,...
                 'LineNoiseCriterion',4,...
                 'Highpass',[0.25 0.75],...
                 'BurstCriterion',20,...
-                'WindowCriterion',.25, ...
-                'WindowCriterionTolerances', [-Inf,7], ...
+                'WindowCriterion','off', ...
                 'BurstRejection','off',...
                 'Distance','Euclidian');
+            % same window criterion clean_rawdata would apply (clean_artifacts calls
+            % clean_windows on the burst-repaired data); keep only the mask
+            [~, keepMask] = clean_windows(EEG, WINDOW_CRIT, WINDOW_CRIT_TOL);
+            EEG.etc.clean_sample_mask = logical(keepMask(:))';   % true = clean (clean_rawdata convention)
+            EEG.etc.bad_sample_mask   = ~EEG.etc.clean_sample_mask;
 
             % ---- capture channel/sample rejection metrics (masks are fresh here)
             if isfield(EEG.etc, 'clean_channel_mask')
@@ -261,7 +276,10 @@ for xloop = 1:length(subs)
                 warning('No speak markers (%d) in %s -- running ICA on full data.', ...
                         SPEAK_CODE, bdfName);
                 speechAware = false;
-                EEGtrain = pop_eegfiltnew(EEGtemp, 'locutoff', ICA_HP_HZ);
+                EEGtrain = EEGtemp;
+                badReg = mask_regions(EEGtemp.etc.bad_sample_mask);
+                if ~isempty(badReg), EEGtrain = eeg_eegrej(EEGtrain, badReg); end
+                EEGtrain = pop_eegfiltnew(EEGtrain, 'locutoff', ICA_HP_HZ);
                 EEGtrain = pop_runica(EEGtrain,'icatype','runica','concatcond','off');
                 EEGtemp.icaweights  = EEGtrain.icaweights;
                 EEGtemp.icasphere   = EEGtrain.icasphere;
@@ -297,7 +315,9 @@ for xloop = 1:length(subs)
                     end
                 end
 
-                EEGtrain = eeg_eegrej(EEGtemp, speechRegions);
+                % also leave flagged-bad stretches out of ICA training
+                exclRegions = merge_regions([speechRegions; mask_regions(EEGtemp.etc.bad_sample_mask)]);
+                EEGtrain = eeg_eegrej(EEGtemp, exclRegions);
                 EEGtrain = pop_eegfiltnew(EEGtrain, 'locutoff', ICA_HP_HZ);
                 EEGtrain = pop_runica(EEGtrain,'icatype','runica','concatcond','off');
 
@@ -583,4 +603,24 @@ for s = starts
 end
 pxx = acc / numel(starts);
 f   = (0:nbins-1) * (fs / nfft);
+end
+
+
+function R = mask_regions(m)
+% [start end] sample rows for runs of true in logical mask m
+m = logical(m(:))';
+d = diff([false m false]);
+R = [find(d == 1)' (find(d == -1) - 1)'];
+end
+
+function R = merge_regions(R)
+% sort and merge overlapping / adjacent [start end] rows
+if isempty(R), return; end
+R = sortrows(R);
+out = R(1,:);
+for r = 2:size(R,1)
+    if R(r,1) <= out(end,2) + 1, out(end,2) = max(out(end,2), R(r,2));
+    else, out(end+1,:) = R(r,:); end %#ok<AGROW>
+end
+R = out;
 end

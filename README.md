@@ -90,17 +90,27 @@ needs Python with `fooof`; the statistics need R.
 1. Import BDF and keep the 64 scalp channels.
 2. Resample to 512 Hz.
 3. Narrow cleanline at 60 Hz.
-4. `clean_rawdata` channel and window rejection (channels are not
-   interpolated yet).
-5. **Speech-aware ICA:** trained on non-speech data, on a **1-Hz high-passed
-   copy**, with the weights applied to the 0.25-Hz data.
-6. ICLabel removal of muscle, eye and line components.
-7. Interpolate channels and average-reference.
-8. Conditional Zapline-plus.
+4. `clean_rawdata`:
+   * bad-channel removal (channels are not interpolated yet);
+   * ASR burst repair, done in place.
+5. **Bad time windows are flagged, not cut.** The window criterion (25% of
+   channels, z = 7) is computed with `clean_windows` and stored in
+   `EEG.etc.bad_sample_mask`, together with `clean_sample_mask` for the QC
+   scripts. Cutting data deleted the event markers inside it, so whole RAT
+   trials were lost, two to three times more often in psilocybin sessions.
+   Now the timeline and every marker stay intact, and analyses skip the
+   flagged samples.
+6. **Speech-aware ICA:** trained without speech periods or flagged stretches,
+   on a **1-Hz high-passed copy**, with the weights applied to the 0.25-Hz
+   data.
+7. ICLabel removal of muscle, eye and line components.
+8. Interpolate channels and average-reference.
+9. Conditional Zapline-plus.
 
 `TASK = 'RAT' | 'AUT'` selects the recordings. The AUT speech-marker codes
 must be filled in before running `AUT`. Output goes to a new run folder
-(`run_20261123_ica1hz`); earlier runs are kept.
+(`run_20261123_ica1hz`); earlier runs are kept. In QC, `pct_samples_removed`
+now means the percentage of samples *flagged*.
 
 ### 2. `RAT_eeg_features.m`
 

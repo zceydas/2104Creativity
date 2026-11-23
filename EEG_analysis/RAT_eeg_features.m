@@ -143,6 +143,7 @@ for i = 1:numel(sets)
         X = EEG.data(chans, :);
 
         E = eeg_event_codes(EEG, C.IDEA);
+        E.bad = bad_intervals(EEG, E);      % boundary cuts + flagged-bad stretches
         W = rat_trial_windows(E, fs, C, P);
 
         roiIdx = cell(1, numel(ROIS));

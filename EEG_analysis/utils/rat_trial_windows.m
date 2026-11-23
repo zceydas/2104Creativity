@@ -21,7 +21,8 @@ function W = rat_trial_windows(E, fs, C, P)
 %             end = keypress - P.SPEECH_PREP_S          if the participant responded
 %                 = prompt + P.TIME_LIMIT_S (deadline)  if they did not (capped by
 %                   the trial's rating / next-fixation marker if that comes first)
-%             split at 'boundary' events; unbroken pieces >= P.MIN_WIN_S are kept.
+%             excluded intervals (E.bad: 'boundary' cuts or stretches flagged bad)
+%             are cut out; remaining pieces >= P.MIN_WIN_S are kept.
 %   preresp : last P.PRERESP_S s before keypress - P.SPEECH_PREP_S (unbroken)
 %   fix     : [this trial's 200 + P.FIX_SKIP_S, its 201] (unbroken)
 %
@@ -33,7 +34,10 @@ function W = rat_trial_windows(E, fs, C, P)
 %   'bad_timing' (RT beyond the deadline) | 'too_short' | 'fragmented'
 codes = E.codes; lats = E.lats;
 ideaIx = find(codes == C.IDEA);
-bLat   = sort(lats(E.isBoundary));
+% Excluded intervals: 'boundary' cuts and stretches flagged bad but kept in the
+% data (see bad_intervals.m). Default: boundaries only.
+if isfield(E, 'bad'), bad = E.bad;
+else, b = round(lats(E.isBoundary)); bad = [b(:) b(:)]; end
 nPractice = max(0, E.nTrialsOrig - P.N_TEST);
 tol = round(0.5 * fs);                      % timing tolerance at the deadline
 
@@ -71,7 +75,7 @@ for a = 1:numel(ideaIx)
     fS = lats(inFix & codes == C.FIXSTART); fE = lats(inFix & codes == C.FIXEND);
     if ~isempty(fS) && ~isempty(fE)
         f0 = round(fS(end) + P.FIX_SKIP_S * fs); f1 = round(fE(end));
-        if (f1 - f0) / fs >= P.MIN_FIX_S && ~any(bLat > f0 & bLat < f1)
+        if (f1 - f0) / fs >= P.MIN_FIX_S && ~overlaps(bad, f0, f1)
             w.fix = [f0 f1];
         end
     end
@@ -109,7 +113,7 @@ for a = 1:numel(ideaIx)
     if (t1 - t0) / fs < P.MIN_WIN_S
         w.think_status = 'too_short';
     else
-        pcs = split_at_boundaries(t0, t1, bLat, round(P.MIN_WIN_S * fs));
+        pcs = split_excluding(t0, t1, bad, round(P.MIN_WIN_S * fs));
         if isempty(pcs)
             w.think_status = 'fragmented';
         else
@@ -121,7 +125,7 @@ for a = 1:numel(ideaIx)
     % ---- response-locked window (responded trials, unbroken)
     if w.responded && strcmp(w.think_status, 'ok')
         p0 = round(t1 - P.PRERESP_S * fs);
-        if p0 >= t0 && ~any(bLat > p0 & bLat < t1)
+        if p0 >= t0 && ~overlaps(bad, p0, t1)
             w.preresp = [p0 t1];
         end
     end
@@ -129,11 +133,18 @@ for a = 1:numel(ideaIx)
 end
 end
 
-function pcs = split_at_boundaries(a, b, bLat, minLen)
-% Unbroken pieces of [a, b] between boundary events, each >= minLen samples.
-% Integer sample indices; the sample at a boundary belongs to the next piece.
-cuts = round(bLat(bLat > a & bLat < b));
-edges = [a, cuts; cuts - 1, b]';
-keep = (edges(:,2) - edges(:,1)) >= minLen;
-pcs = edges(keep, :);
+function tf = overlaps(bad, a, b)
+tf = any(bad(:,1) <= b & bad(:,2) >= a);
+end
+
+function pcs = split_excluding(a, b, bad, minLen)
+% Pieces of [a, b] (integer samples) that avoid every bad interval, each
+% >= minLen samples long.
+pcs = zeros(0, 2);
+cur = a;
+for k = find(bad(:,1) <= b & bad(:,2) >= a)'
+    if bad(k,1) - 1 - cur >= minLen, pcs(end+1,:) = [cur, bad(k,1) - 1]; end %#ok<AGROW>
+    cur = max(cur, bad(k,2) + 1);
+end
+if b - cur >= minLen, pcs(end+1,:) = [cur, b]; end
 end
