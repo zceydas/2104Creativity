@@ -9,6 +9,7 @@ params:
   aut_items_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/aut_all_items_coded.csv"  # gives the AUT item set per session
   rat_trial_file: ""            # optional trial-level RAT file (see Section 7)
   out_dir: "analysis_outputs"
+  aut_exclude_ids: "16"         # protocol deviation: same AUT item set given in both drug sessions
   winsor_z: 3                   # moderator winsorizing threshold (SD), fixed a priori
   insight_threshold: NA         # RAT insight-rating cut-off for "insight" solutions (set before running)
 ---
@@ -49,6 +50,9 @@ Psilocybin (10 mg/70 kg) are counterbalanced over Sessions 2–3.
   every model. Moderators are winsorized at ±`winsor_z` SD. Every key result is
   also reported with (a) raw moderators and (b) rank-based inverse-normal
   moderators, and (c) leave-one-participant-out stability.
+* **Protocol deviations:** AUT drug-session data are removed for participants
+  listed in `aut_exclude_ids` (Subject 16: same AUT item set given in both drug
+  sessions). Their RAT data are kept.
 * **Primary outcomes:** RAT accuracy and AUT originality. All other outcomes are
   secondary, with Benjamini–Hochberg FDR applied within that family.
 
@@ -71,6 +75,15 @@ df <- raw %>%
 moderators <- c("EBR", "WMC")
 outcomes <- setdiff(names(df), c("Participant.ID", "Dose", "Session", moderators))
 outcomes
+
+# Protocol deviations: AUT drug-session data removed for these participants.
+# Subject 16 received the bottle/cord/paperclip item set in BOTH drug sessions
+# (Session 2 psilocybin, Session 3 placebo); about a third of the Session 3
+# responses repeat Session 2 ideas, so the within-subject AUT contrast is
+# invalid. Their baseline AUT and all RAT data are retained.
+aut_excl <- trimws(strsplit(params$aut_exclude_ids, ",")[[1]])
+aut_vars <- grep("^AUT_", outcomes, value = TRUE)
+df[df$Participant.ID %in% aut_excl & df$Dose != "Baseline", aut_vars] <- NA
 
 # Design check: one row per participant x condition; baseline in session 1
 df %>% count(Participant.ID, Dose) %>% filter(n != 1)
