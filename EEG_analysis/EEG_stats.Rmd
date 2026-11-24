@@ -216,6 +216,8 @@ build <- function(win, min_trials) {
 }
 featA <- build("think_all",  params$min_trials_A)
 featB <- build("think_resp", params$min_trials_B)
+write.csv(bind_rows(featA %>% mutate(analysis = "1: all trials"), featB %>% mutate(analysis = "2: responded, >= 10 trials")),
+          file.path(params$out_dir, "eeg_feature_values.csv"), row.names = FALSE)   # one row per session x feature
 primary_feature <- "FM theta (rel. fixation)"
 ```
 
