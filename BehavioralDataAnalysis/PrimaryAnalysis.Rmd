@@ -499,6 +499,21 @@ loo_dxbl %>% group_by(outcome) %>%
   summarise(est_min = min(estimate), est_max = max(estimate), p_max = max(p),
             sign_flip = any(sign(estimate) != sign(median(estimate))),
             most_influential = as.character(dropped[which.max(p)]), .groups = "drop")
+
+# Fluency on the log scale: is the reduction proportional (no Dose x baseline
+# interaction on log fluency)? Raw counts, so the log is taken before scaling.
+flu <- df %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  transmute(Participant.ID, Dose, Session, y = log(AUT_Fluency)) %>%
+  left_join(df %>% filter(Dose == "Baseline") %>% transmute(Participant.ID, y_BL = log(AUT_Fluency)),
+            by = "Participant.ID") %>%
+  mutate(Period = factor(Session))
+if (has_itemset) flu <- flu %>% left_join(item_sets, by = c("Participant.ID", "Session")) %>% filter(!is.na(ItemSet))
+flu <- flu %>% filter(!is.na(y), !is.na(y_BL))
+m_log_int <- lmer(y ~ Dose * y_BL + Period + ItemSet + (1 | Participant.ID), data = flu)
+m_log     <- lmer(y ~ Dose + y_BL + Period + ItemSet + (1 | Participant.ID), data = flu)
+coef(summary(m_log_int))["DosePsilocybin:y_BL", ]
+s_log <- coef(summary(m_log))["DosePsilocybin", ]
+cat(sprintf("Psilocybin / placebo fluency ratio: %.2f (p = %.3g)\n", exp(s_log[["Estimate"]]), s_log[["Pr(>|t|)"]]))
 ```
 
 # 6. Fluency-adjusted AUT measures
