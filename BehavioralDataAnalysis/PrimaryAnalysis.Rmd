@@ -444,6 +444,63 @@ m_u <- fit_single("AUT_Originality", "EBR", extra = "Dose:I(EBR_win^2) + I(EBR_w
 coef(summary(m_u))[grep("EBR_win\\^2", rownames(coef(summary(m_u)))), , drop = FALSE]
 ```
 
+## 5i. Does the baseline relationship differ by drug? (Dose × baseline)
+
+Exploratory. The main models assume one baseline slope for both drug
+sessions. Here the slope may differ: `y ~ Dose * y_baseline + Period
+(+ ItemSet) + (1 | Participant)`, in all participants. A positive
+`Dose × baseline` term means baseline predicts psilocybin-session performance
+more strongly than placebo-session performance (equivalently, the
+psilocybin − placebo difference is larger, i.e. more positive, in participants
+who scored higher at baseline). Both drug sessions share the same baseline
+score, so regression to the mean affects them equally and does not bias the
+interaction.
+
+```{r dose-x-baseline}
+fit_dxbl <- function(outcome, data = drug) {
+  bl <- paste0(outcome, "_BL")
+  rhs <- paste("Dose *", bl, "+ Period")
+  use_set <- has_itemset && startsWith(outcome, "AUT_")
+  if (use_set) rhs <- paste(rhs, "+ ItemSet")
+  dat <- data %>% filter(!is.na(.data[[outcome]]), !is.na(.data[[bl]]))
+  if (use_set) dat <- dat %>% filter(!is.na(ItemSet)) %>% droplevels()
+  m <- lmer(as.formula(paste(outcome, "~", rhs, "+ (1 | Participant.ID)")), data = dat)
+  attr(m, "n_subj") <- n_distinct(dat$Participant.ID); attr(m, "bl") <- bl
+  m
+}
+dxbl <- bind_rows(lapply(outcomes, function(o) {
+  m <- fit_dxbl(o); bl <- attr(m, "bl"); cf <- coef(summary(m))
+  int <- cf[paste0("DosePsilocybin:", bl), ]
+  # baseline slope within each drug condition
+  sl <- emtrends(m, ~ Dose, var = bl) %>% as.data.frame()
+  data.frame(outcome = o, estimate = int[["Estimate"]], se = int[["Std. Error"]], df = int[["df"]],
+             t = int[["t value"]], p = int[["Pr(>|t|)"]],
+             slope_placebo = sl[sl$Dose == "Placebo", paste0(bl, ".trend")],
+             slope_psilocybin = sl[sl$Dose == "Psilocybin", paste0(bl, ".trend")],
+             n_subj = attr(m, "n_subj"))
+})) %>%
+  mutate(lo = estimate - qt(.975, df) * se, hi = estimate + qt(.975, df) * se,
+         p_fdr = ifelse(outcome %in% primary, NA, p.adjust(ifelse(outcome %in% primary, NA, p), "BH")))
+write.csv(dxbl, file.path(params$out_dir, "dose_x_baseline.csv"), row.names = FALSE)
+dxbl %>% mutate(across(c(estimate, lo, hi, t, df, slope_placebo, slope_psilocybin), ~ round(.x, 3)),
+                across(c(p, p_fdr), ~ signif(.x, 3)))
+
+# Leave-one-participant-out for every outcome
+loo_dxbl <- bind_rows(lapply(outcomes, function(o) {
+  ids <- as.character(unique(model.frame(fit_dxbl(o))$Participant.ID))
+  bind_rows(lapply(ids, function(id) {
+    m <- fit_dxbl(o, data = filter(drug, as.character(Participant.ID) != id))
+    s <- coef(summary(m))[paste0("DosePsilocybin:", attr(m, "bl")), ]
+    data.frame(outcome = o, dropped = id, estimate = s[["Estimate"]], p = s[["Pr(>|t|)"]])
+  }))
+}))
+write.csv(loo_dxbl, file.path(params$out_dir, "dose_x_baseline_loo.csv"), row.names = FALSE)
+loo_dxbl %>% group_by(outcome) %>%
+  summarise(est_min = min(estimate), est_max = max(estimate), p_max = max(p),
+            sign_flip = any(sign(estimate) != sign(median(estimate))),
+            most_influential = as.character(dropped[which.max(p)]), .groups = "drop")
+```
+
 # 6. Fluency-adjusted AUT measures
 
 Flexibility (number of categories) and summed originality both rise with the
