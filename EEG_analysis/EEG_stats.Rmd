@@ -18,8 +18,8 @@ params:
                    # "sub-21040021_ses-0_RAT" is 30's own recording (BDF start 14.07.23 11:06:57 = behavioural
                    # TestResults1_subject30_14-Jul-2023; 21's own baseline started 12.07.23 10:10:33)
   min_fit_r2: 0.9              # aperiodic (FOOOF) fits below this R^2 are discarded
-  exclude_sessions: "75:ses-0"   # 75 baseline has an aborted 22-prompt recording (RAT) plus a complete rerun (RAT-2).
-                                 # Excluded here until features are re-extracted with EXCLUDE_FILES (keeps RAT-2 only).
+  exclude_sessions: ""         # e.g. "75:ses-0". 75's baseline now uses the complete RAT-2 recording only
+                               # (EXCLUDE_FILES in RAT_eeg_features.m; features re-extracted 2026-11-24).
 ---
 
 ```{r setup, include = FALSE}
