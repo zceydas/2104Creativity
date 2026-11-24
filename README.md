@@ -107,8 +107,11 @@ needs Python with `fooof`; the statistics need R.
 8. Interpolate channels and average-reference.
 9. Conditional Zapline-plus.
 
-`TASK = 'RAT' | 'AUT'` selects the recordings. The AUT speech-marker codes
-must be filled in before running `AUT`. Output goes to a new run folder
+The task is chosen with an environment variable, `EEG_TASK=RAT` (default) or
+`EEG_TASK=AUT`; `EEG_ONLY_SUBJECTS="10 12"` runs a quick test. For the AUT
+(codes 100/101/102/103), speech regions run from each voice-key onset (103)
+to 1 s after the next 102, because the task stops every recording after
+about 1 s (see `check_aut_events.m`). Output goes to a new run folder
 (`run_20261123_ica1hz`); earlier runs are kept. In QC, `pct_samples_removed`
 now means the percentage of samples *flagged*.
 
@@ -206,8 +209,8 @@ background, from 2–40 Hz.
 * Trial-level RAT behaviour (per-session Excel files on SharePoint), which
   enables the insight vs analytic and correct vs incorrect analyses (behaviour
   and EEG).
-* AUT speech-marker codes, so the AUT EEG can be preprocessed (task-related
-  alpha, LZc during idea generation).
+* AUT EEG: preprocessing is set up (`EEG_TASK=AUT`); the AUT feature script
+  is still to be written (task-related alpha, LZc during idea generation).
 * Cluster-based permutation statistics for topographies.
 * Human validation of LLM category coding on drug-session AUT items (baseline
   brick: ICC 0.60–0.75 vs two human coders).

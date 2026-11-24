@@ -17,31 +17,55 @@ ICLabel = [
 ];
 
 % =====================================================================
-% TASK EVENT CODES (RAT)  +  SPEECH-AWARE SETTINGS
+% TASK SELECTION, EVENT CODES AND SPEECH-AWARE SETTINGS
 % =====================================================================
-FIXATIONSTART = 200;
-FIXATIONEND   = 201;
-IDEACODE      = 202;
-SPEAK_CODE    = 203;   % speech ONSET
-INSIGHT_CODE  = 204;   % insight rating begins -> speech is finished by here
+% Choose the task without editing this file:
+%   EEG_TASK=AUT matlab -nodisplay -batch "RAT_preprocessing"
+% Optional quick test on some subjects:  EEG_ONLY_SUBJECTS="10 12" (space-separated)
+TASK = upper(strtrim(getenv('EEG_TASK')));
+if isempty(TASK), TASK = 'RAT'; end
 
-% --- Task selection ---------------------------------------------------
-% The same pipeline is meant to run on the AUT recordings. The AUT speech
-% markers must be filled in from the AUT task script before TASK = 'AUT'.
-TASK = 'RAT';
+LAGTIME      = 0.012;  % marker lag (s); true speech onset assumed slightly earlier
+PRE_BUFFER_S = 0.4;    % additional back-off before speech onset for pre-articulatory EMG
+FIXED_DUR_S  = 2.0;    % fallback speech span after onset if no end marker is found
+
 switch TASK
     case 'RAT'
-        FILE_GLOB = '*RAT*.bdf';
+        % RATgame/RATtrialstructure.m
+        FILE_GLOB     = '*RAT*.bdf';
+        FIXATIONSTART = 200;
+        FIXATIONEND   = 201;
+        IDEACODE      = 202;
+        SPEAK_CODE    = 203;   % space bar pressed: speech onset
+        SPEECH_END    = 204;   % insight rating begins -> speech is finished by here
+        SPEECH_TAIL_S = 0;     % speech ends at the 204 marker itself
+        RUN_NAME      = 'run_20261123_ica1hz';
+        EXCLUDE_FILES = {};
     case 'AUT'
-        FILE_GLOB = '*AUT*.bdf';
-        SPEAK_CODE   = [];   % TODO: AUT code marking speech/response onset
-        INSIGHT_CODE = [];   % TODO: AUT code marking end of speech/response
-        if isempty(SPEAK_CODE) || isempty(INSIGHT_CODE)
-            error('Set the AUT speech onset/offset trigger codes before running TASK = ''AUT''.');
-        end
+        % AUT/AUTTrialstructure.m: 100 fixation -> 101 -> object word (3.2 s) ->
+        % 102 green "+" (idea generation) -> 103 when the microphone level
+        % exceeds 0.1 (voice key = speech onset) -> recording -> 102 again.
+        % ListenToSilence.m ends every recording after ~1.06 s, even mid-speech,
+        % so 102 often arrives while the participant is still talking and the
+        % continuing speech re-triggers 103 within < 1 s (aut_event_check: all
+        % 103 -> 102 periods are 1.04-1.07 s; 16% of 102 -> 103 gaps are < 1 s).
+        % Speech region = [103 - lag - PRE_BUFFER, next 102 + SPEECH_TAIL_S];
+        % overlapping regions merge, so speech continuations form one region.
+        FILE_GLOB     = '*AUT*.bdf';
+        FIXATIONSTART = 100;
+        FIXATIONEND   = 101;
+        IDEACODE      = 102;
+        SPEAK_CODE    = 103;
+        SPEECH_END    = 102;   % the next 102 after a 103 (recording stopped)
+        SPEECH_TAIL_S = 1.0;   % speech may continue ~1 s past the next 102
+        RUN_NAME      = 'run_20261124_ica1hz';
+        % fragments: 12 baseline practice-only file (test items are in
+        % *_AUT_test.bdf); 75 baseline 1-item restart (main file is complete)
+        EXCLUDE_FILES = {'sub-21040012_ses0_AUT.bdf', 'sub-21040075-ses-0-AUT-2.bdf'};
     otherwise
-        error('Unknown TASK %s', TASK);
+        error('Unknown TASK %s (use RAT or AUT)', TASK);
 end
+fprintf('TASK = %s\n', TASK);
 
 % --- Bad-window criterion (flagged, not removed; see Step 6) -----------
 WINDOW_CRIT     = 0.25;      % max fraction of bad channels in a window
@@ -52,10 +76,6 @@ WINDOW_CRIT_TOL = [-Inf 7];  % power z-score tolerances
 % et al. 2015, Klug & Gramann 2021) and the weights are applied to the
 % analysis data, which keep the 0.25-Hz high-pass.
 ICA_HP_HZ = 1;
-LAGTIME       = 0.012; % marker lag (s); true speech onset assumed slightly earlier
-
-PRE_BUFFER_S  = 0.4;   % additional back-off before 203 for pre-articulatory EMG
-FIXED_DUR_S   = 2.0;   % fallback span after 203 if a trial has no matching 204
 
 % --- Channel selection -----------------------------------------------
 % Channels 65-70 are BioSemi externals (EXG1-EXG6). Keep scalp only.
@@ -100,7 +120,7 @@ PSD_CHANS    = 1:64;     % scalp channels only
 
 % Base directory that CONTAINS the sub_* folders, i.e. ...\source_data
 DIR = '/data2/2104/source_data';
-OutputBase = fullfile('/data2/2104/source_data/outputs', [TASK '_preprocessing'], 'run_20261123_ica1hz');  % new run folder: earlier runs are kept
+OutputBase = fullfile('/data2/2104/source_data/outputs', [TASK '_preprocessing'], RUN_NAME);  % new run folder: earlier runs are kept
 
 ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit/standard_BEM/elec/standard_1005.elc';
 
@@ -129,6 +149,9 @@ end
 
 % quick test mode: preprocess only these subject numbers ([] = all)
 ONLY_SUBJECTS = [];      % e.g. [10] for a first check before the full batch
+envSubs = strtrim(getenv('EEG_ONLY_SUBJECTS'));
+if ~isempty(envSubs), ONLY_SUBJECTS = str2num(envSubs); end %#ok<ST2NM>
+if ~isempty(ONLY_SUBJECTS), fprintf('Only subjects: %s\n', mat2str(ONLY_SUBJECTS)); end
 
 % batch QC accumulator: one row per processed file
 QC = struct([]);
@@ -162,6 +185,7 @@ for xloop = 1:length(subs)
         bdfFiles = dir(fullfile(eegFolder, FILE_GLOB));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, '.'));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, 'EMPTY', 'IgnoreCase', true));
+        bdfFiles = bdfFiles(~ismember({bdfFiles.name}, EXCLUDE_FILES));
         if isempty(bdfFiles)
             continue;
         end
@@ -285,13 +309,15 @@ for xloop = 1:length(subs)
             lat = [ev.latency];
 
             speakIdx   = find(codes == SPEAK_CODE);
-            insightIdx = find(codes == INSIGHT_CODE);
+            endIdx     = find(codes == SPEECH_END);
+            fixIdx     = find(codes == FIXATIONSTART);
             nSpeak     = numel(speakIdx);
 
             if isempty(speakIdx)
                 warning('No speak markers (%d) in %s -- running ICA on full data.', ...
                         SPEAK_CODE, bdfName);
                 speechAware = false;
+                EEGtemp.etc.speech_regions = zeros(0, 2);
                 EEGtrain = EEGtemp;
                 badReg = mask_regions(EEGtemp.etc.bad_sample_mask);
                 if ~isempty(badReg), EEGtrain = eeg_eegrej(EEGtrain, badReg); end
@@ -309,11 +335,12 @@ for xloop = 1:length(subs)
                 for s = 1:numel(speakIdx)
                     sLat = lat(speakIdx(s));
                     startLat = sLat - LAGTIME*fs - PRE_BUFFER_S*fs;
-                    nextIns  = insightIdx(lat(insightIdx) > sLat);
-                    if isempty(nextIns)
-                        endLat = sLat + FIXED_DUR_S*fs;
+                    nextEnd  = lat(endIdx(lat(endIdx) > sLat));
+                    nextFix  = lat(fixIdx(lat(fixIdx) > sLat));     % next trial: speech is over
+                    if ~isempty(nextEnd) && (isempty(nextFix) || nextEnd(1) < nextFix(1))
+                        endLat = nextEnd(1) + SPEECH_TAIL_S*fs;
                     else
-                        endLat = lat(nextIns(1));
+                        endLat = sLat + FIXED_DUR_S*fs;
                     end
                     reg(s,:) = [startLat, endLat];
                 end
@@ -331,6 +358,7 @@ for xloop = 1:length(subs)
                     end
                 end
 
+                EEGtemp.etc.speech_regions = speechRegions;   % [start end] samples, for the feature scripts
                 % also leave flagged-bad stretches out of ICA training
                 exclRegions = merge_regions([speechRegions; mask_regions(EEGtemp.etc.bad_sample_mask)]);
                 EEGtrain = eeg_eegrej(EEGtemp, exclRegions);
@@ -464,7 +492,10 @@ for xloop = 1:length(subs)
                 'zap_nremove_mean',    round(zapNremoveMean, 2), ...
                 'line60_after_db',     round(line60_after, 2), ...
                 'line_flagged_after',  flagAfter, ...
+                'task',                string(TASK), ...
                 'n_speak_markers',     nSpeak, ...
+                'n_speech_regions',    size(EEGtemp.etc.speech_regions, 1), ...
+                'speech_s',            round(sum(diff(EEGtemp.etc.speech_regions, 1, 2) + 1) / EEGtemp.srate, 1), ...
                 'speech_aware_ICA',    speechAware);
             if isempty(QC), QC = row; else, QC(end+1) = row; end %#ok<SAGROW>
 
