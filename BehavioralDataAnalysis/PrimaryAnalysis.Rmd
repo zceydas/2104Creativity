@@ -7,11 +7,9 @@ output:
 params:
   data_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
   aut_items_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/aut_all_items_coded.csv"  # gives the AUT item set per session
-  rat_trial_file: ""            # optional trial-level RAT file (see Section 7)
   out_dir: "analysis_outputs"
   aut_exclude_ids: "16"         # protocol deviation: same AUT item set given in both drug sessions
   winsor_z: 3                   # moderator winsorizing threshold (SD), fixed a priori
-  insight_threshold: NA         # RAT insight-rating cut-off for "insight" solutions (set before running)
 ---
 
 ```{r setup, include = FALSE}
@@ -359,50 +357,14 @@ if (all(c("AUT_Fluency", "AUT_Flexibility") %in% outcomes)) {
 }
 ```
 
-# 7. Trial-level RAT models (runs only when a trial file is supplied)
+# 7. Trial-level RAT models
 
-Requires `params$rat_trial_file`, with one row per trial and the columns
-`Participant.ID, Dose, Session, Item, Correct (0/1), RT (s), Insight`
-(Insight = the Likert rating). Item enters as a random effect, which accounts
-for item sets that differ across sessions.
-
-```{r rat-trial, eval = nzchar(params$rat_trial_file) && file.exists(params$rat_trial_file)}
-tr <- read.csv(params$rat_trial_file) %>%
-  mutate(Participant.ID = factor(Participant.ID),
-         Dose = factor(dose_map[as.character(Dose)], levels = c("Baseline", "Placebo", "Psilocybin")),
-         Item = factor(Item))
-
-bl_acc <- tr %>% filter(Dose == "Baseline") %>% group_by(Participant.ID) %>%
-  summarise(acc_BL = mean(Correct, na.rm = TRUE)) %>%
-  mutate(acc_BL = as.numeric(scale(acc_BL)))
-
-trd <- tr %>% filter(Dose != "Baseline") %>% droplevels() %>%
-  left_join(bl_acc, by = "Participant.ID") %>%
-  left_join(mods, by = "Participant.ID") %>%
-  mutate(Period = factor(Session))
-
-# Accuracy
-m_acc <- glmer(Correct ~ Dose * (EBR_win + WMC_win) + acc_BL + Period +
-                 (1 | Participant.ID) + (1 | Item),
-               data = trd, family = binomial,
-               control = glmerControl(optimizer = "bobyqa"))
-summary(m_acc)
-
-# Solution time on correct trials (log RT)
-m_rt <- lmer(log(RT) ~ Dose * (EBR_win + WMC_win) + Period +
-               (1 | Participant.ID) + (1 | Item),
-             data = filter(trd, Correct == 1, RT > 0))
-summary(m_rt)
-
-# Insight vs analytic solutions among correct trials
-if (!is.na(params$insight_threshold)) {
-  m_ins <- glmer(I(Insight >= params$insight_threshold) ~ Dose * (EBR_win + WMC_win) + Period +
-                   (1 | Participant.ID) + (1 | Item),
-                 data = filter(trd, Correct == 1), family = binomial,
-                 control = glmerControl(optimizer = "bobyqa"))
-  summary(m_ins)
-}
-```
+Trial-level analyses (answering within the time limit, accuracy, accuracy
+among answered trials, solution time, insight ratings and insight vs analytic
+solutions) are in `RAT_trial_analysis.R`, run on the hand-scored trial table
+built by `build_rat_scored.py`. The RAT columns of the session table used here
+were corrected from those trial files (`correct_rat_table.py`; changes listed in
+`Data/Raw/EBRWMC_RAT_corrections.csv`).
 
 # 8. Insight: does psilocybin change how "insightful" solutions feel?
 
