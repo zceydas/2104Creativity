@@ -6,7 +6,7 @@ output:
     toc_float: true
 params:
   features_dir: "/Users/zsayali1/Documents/2104_Creativity/analysis/features"   # RAT_eeg_features.m + fit_aperiodic.py output
-  qc_file: "/Users/zsayali1/Documents/2104_Creativity/qc/QC_summary.csv"
+  qc_file: "/Users/zsayali1/Documents/2104_Creativity/qc/QC_summary_ica1hz.csv"
   behav_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
   out_dir: "eeg_stats_outputs"
   aut_exclude_ids: "16"        # same AUT protocol deviation as PrimaryAnalysis.Rmd
@@ -15,6 +15,8 @@ params:
   min_trials_A: 1              # Analysis 1 (all trials): any usable thinking epoch
   min_trials_B: 10             # Analysis 2 (responded trials): >= 10 usable epochs
   unverified: "30:ses-0,18:ses-0,75:ses-0,17:ses-0"   # file names to confirm against run sheets (flagged, not excluded)
+  min_fit_r2: 0.9              # aperiodic (FOOOF) fits below this R^2 are discarded
+  exclude_sessions: "75:ses-0"   # PROVISIONAL: two baseline recordings (22-prompt partial + full rerun); excluded until the run sheet says which is valid
 ---
 
 ```{r setup, include = FALSE}
@@ -71,10 +73,24 @@ prep <- function(d) d %>%
          Dose = factor(dose_of[condition], levels = c("Baseline", "Placebo", "Psilocybin")),
          Session = as.integer(sub("ses-", "", session)) + 1)
 
-bp   <- prep(read.csv(f("eeg_session_bandpower.csv")))
-lzc  <- prep(read.csv(f("eeg_session_lzc.csv")))
-info <- prep(read.csv(f("eeg_session_info.csv")))
-ap   <- if (file.exists(f("eeg_aperiodic.csv"))) prep(read.csv(f("eeg_aperiodic.csv"))) else NULL
+excl_sess <- if (nzchar(params$exclude_sessions))
+  do.call(rbind, lapply(strsplit(strsplit(params$exclude_sessions, ",")[[1]], ":"),
+                        function(x) data.frame(subjNum = as.integer(x[1]), session = x[2]))) else
+  data.frame(subjNum = integer(), session = character())
+drop_excl <- function(d) d %>% filter(!paste(subjNum, session) %in% paste(excl_sess$subjNum, excl_sess$session))
+
+bp   <- prep(drop_excl(read.csv(f("eeg_session_bandpower.csv"))))
+lzc  <- prep(drop_excl(read.csv(f("eeg_session_lzc.csv"))))
+info <- prep(drop_excl(read.csv(f("eeg_session_info.csv"))))
+ap   <- if (file.exists(f("eeg_aperiodic.csv"))) prep(drop_excl(read.csv(f("eeg_aperiodic.csv")))) else NULL
+if (!is.null(ap)) {
+  cat("Aperiodic fits with R^2 <", params$min_fit_r2, "(discarded):",
+      sum(ap$r_squared < params$min_fit_r2, na.rm = TRUE), "of", nrow(ap), "\n")
+  print(ap %>% filter(r_squared < params$min_fit_r2) %>% count(window, roi) %>%
+          pivot_wider(names_from = roi, values_from = n, values_fill = 0))
+  ap <- ap %>% filter(r_squared >= params$min_fit_r2)
+}
+cat("Sessions excluded by exclude_sessions:", nrow(excl_sess), "\n")
 
 behav <- read.csv(params$behav_file, check.names = TRUE)
 behav[behav == 999] <- NA
