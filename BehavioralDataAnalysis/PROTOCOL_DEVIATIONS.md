@@ -8,6 +8,9 @@
 | 75 | 1 (baseline) | RAT EEG | Two recordings: `…-RAT` (22 prompts, aborted) and `…-RAT-2` (35 prompts, complete). The task writes results only at the end, so behaviour comes from the complete run; its first ~17 test items had already been seen in the aborted run. | EEG uses `RAT-2` only (`EXCLUDE_FILES` in RAT_eeg_features.m). Baseline enters analyses only as a covariate. |
 | 17, 18 | 1 (baseline) | RAT EEG | File names `…_ses0_RAT1` and `…_ses-prep_RAT`. | Checked; valid baseline recordings. |
 | 12 | 1 (baseline) | RAT EEG | Only 15 of 35 prompts recorded. | Session-level features from 15 trials; trial numbers may be offset, so check before trial-level joining. |
+| several | — | RAT scoring | Hand-scored trial files (SharePoint) vs `EBRWMC_Updated.csv` totals: 12 S1 18 vs 17, 12 S2 17 vs 16, 57 S3 13 vs 12, 60 S1 12 vs 15, 74 S1 11 vs 999 (missing in table). 46 S1 and 47 S1 carry two scoring blocks that differ by one trial. | Trial files used as the source; table to be corrected after checking. For 46/47 the block matching the table is used (`build_rat_scored.py`). |
+| 40, 53 | 40 S3, 53 S2 | RAT scoring | No scored copy on SharePoint (raw task output only). | Excluded from trial-level accuracy analyses until scored. |
+| 19 | 1, 2 | RAT | Key pressed on 25 (S1) and 18 (S2) trials, but only 7 and 14 transcribed answers. | "Answered" is defined from the transcription, not the key press. |
 
 Identified 2026-11-23/24 from `Data/Raw/aut_all_items_coded.csv`, `qc/QC_summary_ica1hz.csv`, `analysis/features/eeg_session_info.csv`, BDF headers and `Data/Raw/RAT_trials.csv`.
 
