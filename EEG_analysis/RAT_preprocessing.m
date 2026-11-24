@@ -22,6 +22,7 @@ ICLabel = [
 % Choose the task without editing this file:
 %   EEG_TASK=AUT matlab -nodisplay -batch "RAT_preprocessing"
 % Optional quick test on some subjects:  EEG_ONLY_SUBJECTS="10 12" (space-separated)
+% Optional output location:  EEG_OUTPUT_ROOT=/path/you/can/write (default /data2/2104/source_data/outputs)
 TASK = upper(strtrim(getenv('EEG_TASK')));
 if isempty(TASK), TASK = 'RAT'; end
 
@@ -120,7 +121,9 @@ PSD_CHANS    = 1:64;     % scalp channels only
 
 % Base directory that CONTAINS the sub_* folders, i.e. ...\source_data
 DIR = '/data2/2104/source_data';
-OutputBase = fullfile('/data2/2104/source_data/outputs', [TASK '_preprocessing'], RUN_NAME);  % new run folder: earlier runs are kept
+OutputRoot = strtrim(getenv('EEG_OUTPUT_ROOT'));         % optional override of the output location
+if isempty(OutputRoot), OutputRoot = '/data2/2104/source_data/outputs'; end
+OutputBase = fullfile(OutputRoot, [TASK '_preprocessing'], RUN_NAME);  % new run folder: earlier runs are kept
 
 ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit/standard_BEM/elec/standard_1005.elc';
 
@@ -138,7 +141,14 @@ end
 assert(exist('hlp_varargin2struct', 'file') > 0, ...
     'cleanline helpers not found under %s -- check the cleanline plugin folder', plugDir);
 
-if ~exist(OutputBase, 'dir'), mkdir(OutputBase); end
+if ~exist(OutputBase, 'dir')
+    [ok, msg] = mkdir(OutputBase);
+    if ~ok
+        error('Cannot create %s (%s). Check write permission on %s, or set EEG_OUTPUT_ROOT to a folder you can write to.', ...
+              OutputBase, msg, OutputRoot);
+    end
+end
+fprintf('Output folder: %s\n', OutputBase);
 
 HAVE_ZAPLINE = exist('clean_data_with_zapline_plus_eeglab_wrapper', 'file') == 2;
 if HAVE_ZAPLINE
