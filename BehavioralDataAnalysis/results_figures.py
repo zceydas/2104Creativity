@@ -60,7 +60,7 @@ fig.tight_layout(); fig.subplots_adjust(right=0.78); fig.savefig(O+"Fig1_effects
 
 # Figure 4: moderators (psilocybin - placebo in baseline SD vs baseline moderator)
 b = s[s.Dose=="Baseline"].set_index("Participant ID")
-b = b[b.EBR > 0]   # EBR 0 = eyes kept closed: no valid moderator data (participants 21, 30)
+b_ebr = b[b.EBR > 0]   # EBR 0 = eyes kept closed: no valid blink rate (participants 21, 30)
 def diff(v):
     w = s[s.Dose!="Baseline"].pivot(index="Participant ID", columns="Dose", values=v)
     return (w.Psilocybin - w.Placebo)/s[s.Dose=="Baseline"][v].std()
@@ -69,7 +69,8 @@ panels = [("RAT_Accuracy","WMC","a  RAT accuracy × WMC (predicted)","Baseline w
           ("RAT_Accurate_Insight","WMC","c  Insight, correct answers × WMC","Baseline working memory capacity")]
 fig, axs = plt.subplots(1,3, figsize=(9.2,3.1))
 for ax,(v,m,t,xl) in zip(axs,panels):
-    d = pd.DataFrame({"x":b[m], "y":diff(v)}).dropna()
+    base = b_ebr if m == "EBR" else b   # each moderator: all participants with valid data for it
+    d = pd.DataFrame({"x":base[m], "y":diff(v)}).dropna()
     ax.axhline(0, color="#a3a29a", lw=0.8, ls="--")
     ax.scatter(d.x, d.y, s=22, color=INK, alpha=0.75, edgecolor="white", lw=0.6, zorder=3)
     if 18 in d.index and m=="EBR": ax.annotate("P18", (d.loc[18,"x"], d.loc[18,"y"]), xytext=(-18,6), textcoords="offset points", fontsize=7.5, color="#5f5e5a")

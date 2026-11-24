@@ -371,6 +371,79 @@ write.csv(nomod, file.path(params$out_dir, "drug_effect_all_participants.csv"), 
 nomod %>% mutate(across(c(estimate, se, t, df), ~ round(.x, 3)), across(c(p, p_fdr), ~ signif(.x, 3)))
 ```
 
+## 5h. Each moderator in its own model (all participants with valid data)
+
+The joint model (5a–5f) needs both moderators, so the two participants
+without a valid eye blink rate also lose their (valid) working memory data.
+Here each moderator is tested in a model of its own:
+`y ~ Dose * M + y_baseline + Period (+ ItemSet) + (1 | Participant)`, so WMC
+models use every participant and EBR models the 28 with a valid EBR. The two
+moderators are uncorrelated at baseline. The joint model is a sensitivity
+analysis.
+
+```{r single-moderator}
+fit_single <- function(outcome, mod, version = "win", data = drug, extra = NULL) {
+  m_col <- paste0(mod, "_", version); bl <- paste0(outcome, "_BL")
+  rhs <- paste0("Dose * ", m_col, " + ", bl, " + Period")
+  if (!is.null(extra)) rhs <- paste(rhs, "+", extra)
+  use_set <- has_itemset && startsWith(outcome, "AUT_")
+  if (use_set) rhs <- paste(rhs, "+ ItemSet")
+  dat <- data %>% filter(!is.na(.data[[outcome]]), !is.na(.data[[bl]]), !is.na(.data[[m_col]]))
+  if (use_set) dat <- dat %>% filter(!is.na(ItemSet)) %>% droplevels()
+  m <- lmer(as.formula(paste(outcome, "~", rhs, "+ (1 | Participant.ID)")), data = dat)
+  attr(m, "n_subj") <- n_distinct(dat$Participant.ID); attr(m, "term") <- paste0("DosePsilocybin:", m_col)
+  m
+}
+single_row <- function(m, outcome, mod, version) {
+  s <- coef(summary(m))[attr(m, "term"), ]
+  data.frame(outcome, moderator = mod, version, estimate = s[["Estimate"]], se = s[["Std. Error"]],
+             df = s[["df"]], t = s[["t value"]], p = s[["Pr(>|t|)"]], n_subj = attr(m, "n_subj"))
+}
+single <- bind_rows(lapply(outcomes, function(o) bind_rows(lapply(c("WMC", "EBR"), function(md)
+  bind_rows(lapply(c("win", "raw", "rank"), function(v) single_row(fit_single(o, md, v), o, md, v)))))))
+single <- single %>% mutate(lo = estimate - qt(.975, df) * se, hi = estimate + qt(.975, df) * se) %>%
+  group_by(moderator, version) %>%
+  mutate(p_fdr = ifelse(outcome %in% primary, NA,
+                        p.adjust(ifelse(outcome %in% primary, NA, p), "BH"))) %>% ungroup()
+write.csv(single, file.path(params$out_dir, "moderators_single_models.csv"), row.names = FALSE)
+single %>% filter(version == "win") %>%
+  mutate(across(c(estimate, lo, hi, t, df), ~ round(.x, 3)), across(c(p, p_fdr), ~ signif(.x, 3))) %>%
+  select(outcome, moderator, estimate, lo, hi, t, df, p, p_fdr, n_subj)
+# raw / rank sensitivity
+single %>% select(outcome, moderator, version, p) %>% mutate(p = signif(p, 3)) %>%
+  tidyr::pivot_wider(names_from = version, values_from = p)
+
+# Leave-one-participant-out and simple slopes for the predicted moderators and
+# the exploratory WMC x insight interaction
+loo_single <- function(outcome, mod) {
+  m0 <- fit_single(outcome, mod); ids <- as.character(unique(model.frame(m0)$Participant.ID))
+  r <- bind_rows(lapply(ids, function(id) {
+    m <- fit_single(outcome, mod, data = filter(drug, as.character(Participant.ID) != id))
+    s <- coef(summary(m))[attr(m, "term"), ]
+    data.frame(outcome, moderator = mod, dropped = id, estimate = s[["Estimate"]], p = s[["Pr(>|t|)"]])
+  }))
+  r
+}
+loo_s <- bind_rows(loo_single("RAT_Accuracy", "WMC"), loo_single("RAT_Accuracy", "EBR"),
+                   loo_single("AUT_Originality", "EBR"), loo_single("AUT_Originality", "WMC"),
+                   loo_single("RAT_Accurate_Insight", "WMC"))
+write.csv(loo_s, file.path(params$out_dir, "moderators_single_loo.csv"), row.names = FALSE)
+loo_s %>% group_by(outcome, moderator) %>%
+  summarise(est_min = min(estimate), est_max = max(estimate), p_max = max(p),
+            sign_flip = any(sign(estimate) != sign(median(estimate))),
+            most_influential = as.character(dropped[which.max(p)]), .groups = "drop")
+for (x in list(c("RAT_Accuracy", "WMC"), c("RAT_Accuracy", "EBR"), c("AUT_Originality", "EBR"),
+               c("RAT_Accurate_Insight", "WMC"))) {
+  m <- fit_single(x[1], x[2]); v <- paste0(x[2], "_win")
+  cat("\n=====", x[1], "x", x[2], "=====\n")
+  print(emmeans(m, specs = as.formula(paste("revpairwise ~ Dose |", v)),
+                at = setNames(list(c(-1, 0, 1)), v))$contrasts)
+}
+# Exploratory inverted-U in the EBR-only model
+m_u <- fit_single("AUT_Originality", "EBR", extra = "Dose:I(EBR_win^2) + I(EBR_win^2)")
+coef(summary(m_u))[grep("EBR_win\\^2", rownames(coef(summary(m_u)))), , drop = FALSE]
+```
+
 # 6. Fluency-adjusted AUT measures
 
 Flexibility (number of categories) and summed originality both rise with the

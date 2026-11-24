@@ -11,7 +11,7 @@
 | several | — | RAT scoring | Hand-scored trial files (SharePoint) vs `EBRWMC_Updated.csv` totals: 12 S1 18 vs 17, 12 S2 17 vs 16, 57 S3 13 vs 12, 60 S1 12 vs 15, 74 S1 11 vs 999 (missing in table). 46 S1 and 47 S1 carry two scoring blocks that differ by one trial. | Treated as entry errors: the table's RAT columns were recomputed from the trial files (`correct_rat_table.py`; original kept as `EBRWMC_Updated_original_backup.csv`, every change in `EBRWMC_RAT_corrections.csv`). This also fills 74 S1 and the missing insight means for 75, and corrects insight means for 35 S3, 45 S3, 47 S1. For 45/46/47 the scoring block matching the table is used (`build_rat_scored.py`). |
 | 40, 53 | 40 S3, 53 S2 | RAT scoring | No scored copy on SharePoint (raw task output only). | Excluded from trial-level accuracy analyses until scored. |
 | 19 | 1, 2 | RAT | Key pressed on 25 (S1) and 18 (S2) trials, but only 7 and 14 transcribed answers. | "Answered" is defined from the transcription, not the key press. |
-| 21, 30 | 1 (baseline) | Eye blink rate | EBR recorded as 0: participants kept their eyes closed despite instructions. | No valid EBR; treated as missing. Drug effects use all participants; moderator models use the 28 with valid EBR and WMC. |
+| 21, 30 | 1 (baseline) | Eye blink rate | EBR recorded as 0: participants kept their eyes closed despite instructions. | No valid EBR; treated as missing. Drug effects and WMC moderation use all participants; EBR moderation uses the 28 with a valid EBR (each moderator in its own model; joint model as sensitivity). |
 
 Identified 2026-11-23/24 from `Data/Raw/aut_all_items_coded.csv`, `qc/QC_summary_ica1hz.csv`, `analysis/features/eeg_session_info.csv`, BDF headers and `Data/Raw/RAT_trials.csv`.
 

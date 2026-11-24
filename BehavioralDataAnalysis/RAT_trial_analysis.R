@@ -16,7 +16,8 @@
 # The by-participant Dose slope is needed: without it, trial-level models treat
 # 30 trials per session as independent evidence about the drug effect and give
 # p-values that are too small (especially for participant-level moderators).
-# Primary = Dose main effect. Secondary: random-intercept-only fit; baseline covariate; Dose x (EBR + WMC);
+# Primary = Dose main effect. Secondary: random-intercept-only fit; baseline covariate;
+# Dose x WMC and Dose x EBR, each in its own model (and jointly);
 # leave-one-participant-out; insight ~ Dose x correctness; insight ~ Dose x RT.
 # =====================================================================
 suppressMessages({library(dplyr); library(lme4); library(lmerTest); library(ordinal)})
@@ -117,9 +118,15 @@ for (o in names(specs)) {
   res[[length(res) + 1]] <- row(fit(sp[[1]], fi, sp[[3]]), "DosePsilocybin", o, "random intercept only")
   fb <- update(f0, as.formula(paste(". ~ . +", sp[[4]])))
   res[[length(res) + 1]] <- row(fit(sp[[1]], fb, sp[[3]]), "DosePsilocybin", o, "+ baseline covariate")
+  # Each moderator in its own model (WMC: all participants; EBR: valid EBR only),
+  # and both together as a sensitivity analysis
+  for (md in c("WMC_win", "EBR_win")) {
+    ms <- fit(sp[[1]], update(f0, as.formula(paste(". ~ . + Dose *", md))), filter(sp[[3]], !is.na(.data[[md]])))
+    res[[length(res) + 1]] <- row(ms, paste0("DosePsilocybin:", md), o, "moderator (own model)")
+  }
   mm <- fit(sp[[1]], update(f0, . ~ . + Dose * (EBR_win + WMC_win)), sp[[3]])
   for (t in c("DosePsilocybin:EBR_win", "DosePsilocybin:WMC_win"))
-    res[[length(res) + 1]] <- row(mm, t, o, "moderators")
+    res[[length(res) + 1]] <- row(mm, t, o, "moderators (joint)")
   est <- sapply(levels(droplevels(sp[[3]]$ID)), function(i)
     fixef(fit(sp[[1]], f0, filter(sp[[3]], ID != i)))[["DosePsilocybin"]])
   loo[[o]] <- data.frame(outcome = o, dropped = names(est), estimate = est)
