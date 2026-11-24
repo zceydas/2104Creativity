@@ -96,6 +96,10 @@ LZ_SEG_S = 2.0;  LZ_NSHUF = 3;  rng(2104);
 % Data-quality exclusions are applied in EEG_stats.Rmd, not here.
 % Previous hand list: {16,'ses-1'; 16,'ses-2'; 21,'ses-2'; 19,'ses-2'; 60,'ses-0'}
 EXCLUDE = cell(0, 2);
+% individual recordings to skip (file name of the PostICA set)
+EXCLUDE_FILES = { ...
+    'PostICA_sub-21040075_ses-0_sub-21040075-ses-0-RAT.set' ...  % aborted first attempt (22 prompts);
+    };                                                           % RAT-2 is the complete baseline run
 
 % ---- allocation: Session(1/2/3) -> EEG folder ses-(0/1/2) ----
 alloc = readtable(ALLOC_XLSX);
@@ -126,6 +130,9 @@ for i = 1:numel(sets)
     [~, subjectID] = fileparts(sesPath);
     subjNum = mod(str2double(regexp(subjectID,'\d+','match','once')), 10000);
     if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNum, ONLY_SUBJECTS), continue; end
+    if any(strcmp(setName, EXCLUDE_FILES))
+        fprintf('  [skip file] %s\n', setName); continue;
+    end
     if ~isempty(EXCLUDE) && any(cellfun(@(n,s) n==subjNum && strcmp(s,sessionName), EXCLUDE(:,1), EXCLUDE(:,2)))
         fprintf('  [skip] %s / %s\n', subjectID, sessionName); continue;
     end

@@ -14,9 +14,12 @@ params:
   max_roi_interp_frac: 0.5     # rule 2: drop an ROI if > half of its channels interpolated
   min_trials_A: 1              # Analysis 1 (all trials): any usable thinking epoch
   min_trials_B: 10             # Analysis 2 (responded trials): >= 10 usable epochs
-  unverified: "30:ses-0,18:ses-0,75:ses-0,17:ses-0"   # file names to confirm against run sheets (flagged, not excluded)
+  unverified: ""   # sessions to flag (not exclude). Resolved 2026-11-24: 17, 18 fine; 30 ses-0 file named
+                   # "sub-21040021_ses-0_RAT" is 30's own recording (BDF start 14.07.23 11:06:57 = behavioural
+                   # TestResults1_subject30_14-Jul-2023; 21's own baseline started 12.07.23 10:10:33)
   min_fit_r2: 0.9              # aperiodic (FOOOF) fits below this R^2 are discarded
-  exclude_sessions: "75:ses-0"   # PROVISIONAL: two baseline recordings (22-prompt partial + full rerun); excluded until the run sheet says which is valid
+  exclude_sessions: "75:ses-0"   # 75 baseline has an aborted 22-prompt recording (RAT) plus a complete rerun (RAT-2).
+                                 # Excluded here until features are re-extracted with EXCLUDE_FILES (keeps RAT-2 only).
 ---
 
 ```{r setup, include = FALSE}
