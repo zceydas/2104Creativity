@@ -7,7 +7,7 @@ O = "/home/claude/results/fig/"
 s = pd.read_csv("/mnt/user-data/uploads/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"); s.columns=[c.strip() for c in s.columns]
 s = s.replace(999, np.nan); s["Dose"] = s["Dose"].replace({"10mg/70kg":"Psilocybin"})
 s.loc[(s["Participant ID"]==16)&(s.Dose!="Baseline"), ["AUT_Originality","AUT_Fluency","AUT_Flexibility"]] = np.nan
-tr = pd.read_csv("/home/claude/rattrial2/RAT_trial_session_means.csv")
+tr = pd.read_csv("/home/claude/rattrial3/RAT_trial_session_means.csv")
 
 def paired(ax, wide, title, ylab, scale=1, fmt="{:.0f}"):
     w = wide.dropna()
@@ -39,7 +39,7 @@ paired(axs[2], W("AUT_Flexibility"), "c  Flexibility", "Number of categories", 1
 fig.tight_layout(); fig.savefig(O+"Fig3_AUT.png", dpi=300); plt.close(fig)
 
 # Figure 1: forest plot of psilocybin - placebo (baseline SD), session-level models
-k = pd.read_csv("/home/claude/prim_new/key_effects_winsorized.csv"); k = k[k.term=="Psilocybin"].copy()
+k = pd.read_csv("/home/claude/prim_v2/drug_effect_all_participants.csv").copy()   # drug effect, all participants, no moderators
 from scipy import stats
 k["lo"] = k.estimate - stats.t.ppf(.975,k.df)*k.se; k["hi"] = k.estimate + stats.t.ppf(.975,k.df)*k.se
 lab = {"RAT_Accuracy":"RAT accuracy*","AUT_Originality":"AUT originality*","AUT_Fluency":"AUT fluency","AUT_Flexibility":"AUT flexibility",
@@ -60,9 +60,10 @@ fig.tight_layout(); fig.subplots_adjust(right=0.78); fig.savefig(O+"Fig1_effects
 
 # Figure 4: moderators (psilocybin - placebo in baseline SD vs baseline moderator)
 b = s[s.Dose=="Baseline"].set_index("Participant ID")
+b = b[b.EBR > 0]   # EBR 0 = eyes kept closed: no valid moderator data (participants 21, 30)
 def diff(v):
     w = s[s.Dose!="Baseline"].pivot(index="Participant ID", columns="Dose", values=v)
-    return (w.Psilocybin - w.Placebo)/b[v].std()
+    return (w.Psilocybin - w.Placebo)/s[s.Dose=="Baseline"][v].std()
 panels = [("RAT_Accuracy","WMC","a  RAT accuracy × WMC (predicted)","Baseline working memory capacity"),
           ("AUT_Originality","EBR","b  AUT originality × EBR (predicted)","Baseline eye blink rate (blinks/min)"),
           ("RAT_Accurate_Insight","WMC","c  Insight, correct answers × WMC","Baseline working memory capacity")]

@@ -43,6 +43,8 @@ cat("\nItem sets by session:\n"); print(table(d$ItemSet, d$Session))
 # ---- baseline moderators and baseline performance
 s <- read.csv(sess_file, check.names = FALSE) %>% rename(ID = `Participant ID`) %>% mutate(ID = factor(ID))
 wz <- function(x) pmax(pmin(as.numeric(scale(x)), 3), -3)
+# EBR of 0 = eyes kept closed despite instructions (no valid blink rate) -> missing
+s$EBR[!is.na(s$EBR) & s$EBR == 0] <- NA
 mods <- s %>% filter(Dose == "Baseline") %>% transmute(ID, EBR_win = wz(EBR), WMC_win = wz(WMC))
 blv <- d %>% filter(Dose == "Baseline") %>% group_by(ID) %>%
   summarise(answered_BL = mean(Answered), correct_BL = mean(Correct),

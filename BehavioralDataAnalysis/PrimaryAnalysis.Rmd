@@ -59,6 +59,10 @@ Psilocybin (10 mg/70 kg) are counterbalanced over Sessions 2–3.
 ```{r load}
 raw <- read.csv(params$data_file, check.names = TRUE)
 raw[raw == 999] <- NA
+# Eye blink rate of 0 means the participant kept their eyes closed despite the
+# instructions, so no valid blink rate was recorded (baseline: participants 21
+# and 30). Treated as missing, not as a blink rate of 0.
+raw$EBR[!is.na(raw$EBR) & raw$EBR == 0] <- NA
 
 dose_map <- c("Baseline" = "Baseline", "Placebo" = "Placebo", "10mg/70kg" = "Psilocybin")
 stopifnot(all(raw$Dose %in% names(dose_map)))
@@ -339,6 +343,32 @@ for (o in primary) {
   print(p)
   ggsave(file.path(params$out_dir, paste0("moderation_", o, ".png")), p, width = 11, height = 4.5)
 }
+```
+
+## 5g. Drug effect in all participants (no moderators)
+
+Models with moderators use participants with valid baseline EBR and WMC only
+(EBR is missing for two participants who kept their eyes closed). The drug
+effect is therefore also estimated in every participant, without moderators:
+`y ~ Dose + y_baseline + Period (+ ItemSet) + (1 | Participant)`.
+
+```{r all-participants}
+fit_nomod <- function(outcome) {
+  bl <- paste0(outcome, "_BL")
+  rhs <- paste("Dose +", bl, "+ Period")
+  use_set <- has_itemset && startsWith(outcome, "AUT_")
+  if (use_set) rhs <- paste(rhs, "+ ItemSet")
+  dat <- drug %>% filter(!is.na(.data[[outcome]]), !is.na(.data[[bl]]))
+  if (use_set) dat <- dat %>% filter(!is.na(ItemSet)) %>% droplevels()
+  m <- lmer(as.formula(paste(outcome, "~", rhs, "+ (1 | Participant.ID)")), data = dat)
+  s <- coef(summary(m))["DosePsilocybin", ]
+  data.frame(outcome, estimate = s[["Estimate"]], se = s[["Std. Error"]], df = s[["df"]],
+             t = s[["t value"]], p = s[["Pr(>|t|)"]], n_subj = n_distinct(dat$Participant.ID))
+}
+nomod <- bind_rows(lapply(outcomes, fit_nomod)) %>%
+  mutate(p_fdr = ifelse(outcome %in% primary, NA, p.adjust(ifelse(outcome %in% primary, NA, p), "BH")))
+write.csv(nomod, file.path(params$out_dir, "drug_effect_all_participants.csv"), row.names = FALSE)
+nomod %>% mutate(across(c(estimate, se, t, df), ~ round(.x, 3)), across(c(p, p_fdr), ~ signif(.x, 3)))
 ```
 
 # 6. Fluency-adjusted AUT measures
