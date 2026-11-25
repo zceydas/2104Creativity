@@ -1,6 +1,6 @@
 """Fit aperiodic (1/f) + periodic components to ROI spectra (FOOOF / specparam).
 
-Input : eeg_roi_spectra.csv from RAT_eeg_features.m
+Input : eeg_roi_spectra.csv from RAT_eeg_features.m (or aut_roi_spectra.csv from AUT_eeg_features.m)
         columns: subject, subjNum, session, condition, window, roi, freq, power, n_trials
 Output: eeg_aperiodic.csv, one row per subject x session x window x ROI:
         aperiodic exponent and offset, fit quality, and the largest periodic
@@ -38,7 +38,8 @@ def main(in_csv, out_csv):
     spec = pd.read_csv(in_csv)
     # A session recorded in more than one file appears more than once per
     # frequency: combine the files, weighting each by its number of trials.
-    spec["w"] = spec["n_trials"].clip(lower=1)
+    ncol = "n_trials" if "n_trials" in spec else "n_windows"   # RAT: n_trials; AUT: n_windows
+    spec["w"] = spec[ncol].clip(lower=1)
     spec["pw"] = spec["power"] * spec["w"]
     spec = (spec.groupby(KEYS + ["freq"], sort=False, as_index=False)[["pw", "w"]].sum()
                 .assign(power=lambda d: d["pw"] / d["w"]))
@@ -76,5 +77,5 @@ def main(in_csv, out_csv):
 
 if __name__ == "__main__":
     in_csv = sys.argv[1] if len(sys.argv) > 1 else "eeg_roi_spectra.csv"
-    out_csv = sys.argv[2] if len(sys.argv) > 2 else in_csv.replace("eeg_roi_spectra", "eeg_aperiodic")
+    out_csv = sys.argv[2] if len(sys.argv) > 2 else in_csv.replace("roi_spectra", "aperiodic")
     main(in_csv, out_csv)
