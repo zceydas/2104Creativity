@@ -74,6 +74,9 @@ ROIS = struct( ...
             {'T7','T8','TP7','TP8','FT7','FT8'}, ...   % bilateral temporal: muscle check
             {}});
 
+% ---- recordings to skip (fragments; the session's complete file is used) ----
+EXCLUDE_FILES = {'sub-21040012_ses0_AUT2', 'sub-21040012_ses0_AUT.', 'sub-21040075-ses-0-AUT-2'};
+
 % ---- Lempel-Ziv ----
 LZ_SEG_S = 2.0;  LZ_NSHUF = 3;  rng(2104);
 
@@ -107,6 +110,7 @@ for i = 1:numel(sets)
     [~, subjectID] = fileparts(sesPath);
     subjNum = mod(str2double(regexp(subjectID,'\d+','match','once')), 10000);
     if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNum, ONLY_SUBJECTS), continue; end
+    if any(contains(setName, EXCLUDE_FILES)), fprintf('  [skip file] %s\n', setName); continue; end
     allocSessNum = str2double(regexp(sessionName,'\d+','match','once')) + 1;
     aRow = find(allocPID==subjNum & allocSes==allocSessNum, 1);
     if isempty(aRow), fprintf('  [no alloc] %s / %s\n', subjectID, sessionName); continue; end

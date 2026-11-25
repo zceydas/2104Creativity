@@ -62,7 +62,7 @@ switch TASK
         RUN_NAME      = 'run_20261124_ica1hz';
         % fragments: 12 baseline practice-only file (test items are in
         % *_AUT_test.bdf); 75 baseline 1-item restart (main file is complete)
-        EXCLUDE_FILES = {'sub-21040012_ses0_AUT.bdf', 'sub-21040075-ses-0-AUT-2.bdf'};
+        EXCLUDE_FILES = {'sub-21040012_ses0_AUT.bdf', 'sub-21040012_ses0_AUT2.bdf', 'sub-21040075-ses-0-AUT-2.bdf'};  % 12 AUT2: 2-response fragment
     otherwise
         error('Unknown TASK %s (use RAT or AUT)', TASK);
 end
@@ -163,8 +163,13 @@ envSubs = strtrim(getenv('EEG_ONLY_SUBJECTS'));
 if ~isempty(envSubs), ONLY_SUBJECTS = str2num(envSubs); end %#ok<ST2NM>
 if ~isempty(ONLY_SUBJECTS), fprintf('Only subjects: %s\n', mat2str(ONLY_SUBJECTS)); end
 
-% batch QC accumulator: one row per processed file
+% batch QC accumulator: one row per processed file. Rows from earlier runs in
+% the same output folder are kept (files skipped as already processed would
+% otherwise drop out of QC_summary.csv).
 QC = struct([]);
+qcPath = fullfile(OutputBase, 'QC_summary.csv');
+QC_prev = table();
+if exist(qcPath, 'file'), QC_prev = readtable(qcPath, 'TextType', 'string'); end
 
 % iterate subjects: folders named sub_XXXXXXXX
 subs = dir(fullfile(DIR, 'sub-*'));
@@ -509,7 +514,7 @@ for xloop = 1:length(subs)
                 'speech_aware_ICA',    speechAware);
             if isempty(QC), QC = row; else, QC(end+1) = row; end %#ok<SAGROW>
 
-            writetable(struct2table(QC), fullfile(OutputBase, 'QC_summary.csv'));
+            writetable(qc_merge(QC_prev, struct2table(QC)), qcPath);
 
         end
         
@@ -520,8 +525,8 @@ end
 % Final QC table
 % =====================================================================
 if ~isempty(QC)
-    T = struct2table(QC);
-    writetable(T, fullfile(OutputBase, 'QC_summary.csv'));
+    T = qc_merge(QC_prev, struct2table(QC));
+    writetable(T, qcPath);
     save(fullfile(OutputBase, 'QC_summary.mat'), 'T');
     fprintf('\n===== QC SUMMARY (%d files) =====\n', height(T));
     disp(T);
@@ -537,6 +542,18 @@ end
 % =====================================================================
 % LOCAL FUNCTIONS
 % =====================================================================
+function T = qc_merge(Tprev, Tnew)
+% earlier QC rows for files not processed in this run + this run's rows
+if isempty(Tprev) || height(Tprev) == 0, T = Tnew; return; end
+keep = ~ismember(string(Tprev.subject) + "|" + string(Tprev.session) + "|" + string(Tprev.file), ...
+                 string(Tnew.subject) + "|" + string(Tnew.session) + "|" + string(Tnew.file));
+try
+    T = [Tprev(keep, :); Tnew];
+catch
+    T = Tnew;   % column sets differ (older run): keep only this run's rows
+end
+end
+
 function [f, pdb] = psd_snapshot(EEG, chans, winSec, overlap)
 data = EEG.data;
 if ndims(data) == 3, data = reshape(data, size(data,1), []); end
