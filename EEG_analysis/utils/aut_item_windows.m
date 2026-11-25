@@ -4,8 +4,7 @@ function [W, info] = aut_item_windows(codes, lats, fs, C, P, bad, speech)
 %   [W, info] = aut_item_windows(codes, lats, fs, C, P, bad, speech)
 %
 %   codes, lats : trigger codes and latencies (samples) of the cleaned set,
-%                 in time order (bad stretches are flagged, not cut, so all
-%                 markers survive)
+%                 in time order
 %   bad         : n x 2 [start end] samples to exclude (flagged artefact)
 %   speech      : m x 2 [start end] samples of speech (EEG.etc.speech_regions)
 %
@@ -16,8 +15,8 @@ function [W, info] = aut_item_windows(codes, lats, fs, C, P, bad, speech)
 %   until 180 s of non-recording time. 1 practice item (Pen) + 3 test items;
 %   the LAST P.N_TEST items of a recording are the test items.
 %
-% Windows per test item (each split around bad and speech intervals; pieces
-% >= P.MIN_WIN_S kept):
+% Windows per test item (each split around bad and speech intervals; pieces of
+% at least P.MIN_WIN_S kept):
 %   fix   : [100 + P.FIX_SKIP_S, 101]
 %   word  : [101 + P.STIM_SKIP_S, first 102]          (reading the object word)
 %   think : one per 102 -> 103 gap of >= P.MERGE_S, and the last 102 -> item end:
@@ -59,6 +58,7 @@ for it = firstTest:nItems
     itest = it - firstTest + 1;
     if isempty(ideaT), continue; end
     taskStart = ideaT(1);
+    % item deadline: P.ITEM_MAX_S of non-recording time plus ~1.1 s per recording
     itemEnd = min(t1, taskStart + round(P.ITEM_MAX_S * fs) + round(numel(speakT) * 1.1 * fs));
 
     % fixation and word reading
@@ -103,16 +103,3 @@ end
     end
 end
 
-function pcs = split_excluding(a, b, bad, minLen)
-% Pieces of [a, b] (integer samples) that avoid every excluded interval,
-% each >= minLen samples long.
-pcs = zeros(0, 2);
-cur = a;
-if ~isempty(bad)
-    for k = find(bad(:,1) <= b & bad(:,2) >= a)'
-        if bad(k,1) - 1 - cur >= minLen, pcs(end+1,:) = [cur, bad(k,1) - 1]; end %#ok<AGROW>
-        cur = max(cur, bad(k,2) + 1);
-    end
-end
-if b - cur >= minLen, pcs(end+1,:) = [cur, b]; end
-end

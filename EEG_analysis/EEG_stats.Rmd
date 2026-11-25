@@ -5,21 +5,18 @@ output:
     toc: true
     toc_float: true
 params:
-  features_dir: "/Users/zsayali1/Documents/2104_Creativity/analysis/features"   # RAT_eeg_features.m + fit_aperiodic.py output
-  qc_file: "/Users/zsayali1/Documents/2104_Creativity/qc/QC_summary_ica1hz.csv"
-  behav_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
-  out_dir: "eeg_stats_outputs"
+  # paths relative to this file (see README: data layout)
+  features_dir: "../../analysis/features"         # RAT_eeg_features.m + fit_aperiodic.py output
+  qc_file: "../../qc/QC_summary_ica1hz.csv"       # QC_summary.csv of the RAT preprocessing run
+  behav_file: "../../Data/Raw/EBRWMC_Updated.csv"
+  out_dir: "../../analysis/eeg_stats"
   aut_exclude_ids: "16"        # same AUT protocol deviation as PrimaryAnalysis.Rmd
   max_interp_chans: 16         # rule 1: exclude a session if > 16 of 64 channels interpolated
   max_roi_interp_frac: 0.5     # rule 2: drop an ROI if > half of its channels interpolated
   min_trials_A: 1              # Analysis 1 (all trials): any usable thinking epoch
   min_trials_B: 10             # Analysis 2 (responded trials): >= 10 usable epochs
-  unverified: ""   # sessions to flag (not exclude). Resolved 2026-11-24: 17, 18 fine; 30 ses-0 file named
-                   # "sub-21040021_ses-0_RAT" is 30's own recording (BDF start 14.07.23 11:06:57 = behavioural
-                   # TestResults1_subject30_14-Jul-2023; 21's own baseline started 12.07.23 10:10:33)
   min_fit_r2: 0.9              # aperiodic (FOOOF) fits below this R^2 are discarded
-  exclude_sessions: ""         # e.g. "75:ses-0". 75's baseline now uses the complete RAT-2 recording only
-                               # (EXCLUDE_FILES in RAT_eeg_features.m; features re-extracted 2026-11-24).
+  exclude_sessions: ""         # optional further exclusions, e.g. "75:ses-0"
 ---
 
 ```{r setup, include = FALSE}
@@ -48,8 +45,7 @@ response period if there was no response:
 * **Analysis 2, responded trials.** Only trials with a response, in sessions
   with at least `min_trials_B` (10) usable epochs.
 
-**Data-quality rules,** applied to both analyses and fixed before the
-results were seen:
+**Data-quality rules,** applied to both analyses:
 
 1. A session is excluded if more than `max_interp_chans` (16 of 64)
    channels were interpolated.
@@ -57,9 +53,6 @@ results were seen:
    channels were interpolated.
 3. Trial minimums apply per window. Fixation-relative measures also need
    the minimum number of fixation windows.
-
-Sessions whose file names need checking against the run sheets are flagged,
-not excluded.
 
 **Primary feature:** frontal-midline (FM) theta in the thinking epoch,
 relative to fixation. All other features are secondary, with BH-FDR.
@@ -142,13 +135,10 @@ roi_bad <- qc %>% rowwise() %>%
 
 sess_bad <- qc %>% transmute(subjNum, session, chan_bad = n_chan_removed > params$max_interp_chans)
 
-unver <- do.call(rbind, lapply(strsplit(strsplit(params$unverified, ",")[[1]], ":"),
-                               function(x) data.frame(subjNum = as.integer(x[1]), session = x[2])))
-
 # Trial counts per session (summed over files if a session has several)
 counts <- info %>% group_by(subjNum, session) %>%
   summarise(think_all = sum(n_think_all), think_resp = sum(n_think_resp),
-            preresp = sum(n_preresp), fix = sum(n_fix), .groups = "drop")
+            preresp = sum(n_preresp), fix = sum(n_fix), think_s = sum(total_think_s), .groups = "drop")
 
 exclusion_table <- counts %>%
   left_join(sess_bad, by = c("subjNum", "session")) %>%
@@ -158,14 +148,16 @@ exclusion_table <- counts %>%
          B_excluded = chan_bad | think_resp < params$min_trials_B,
          reason = case_when(chan_bad ~ "> max interpolated channels",
                             think_resp < params$min_trials_B ~ "Analysis 2: < min responded epochs",
-                            TRUE ~ ""),
-         unverified = paste(subjNum, session) %in% paste(unver$subjNum, unver$session))
+                            TRUE ~ ""))
 write.csv(exclusion_table, file.path(params$out_dir, "eeg_exclusions.csv"), row.names = FALSE)
 
 exclusion_table %>% group_by(Dose) %>%
   summarise(sessions = n(), A_excluded = sum(A_excluded), B_excluded = sum(B_excluded),
             median_think_all = median(think_all), median_think_resp = median(think_resp))
-exclusion_table %>% filter(A_excluded | B_excluded | unverified) %>% arrange(Dose, subjNum)
+# data per included session, Analysis 1
+exclusion_table %>% filter(!A_excluded) %>% group_by(Dose) %>%
+  summarise(sessions = n(), median_epochs = median(think_all), median_think_s = median(think_s))
+exclusion_table %>% filter(A_excluded | B_excluded) %>% arrange(Dose, subjNum)
 roi_bad %>% filter(roi_bad)
 ```
 
@@ -338,14 +330,6 @@ p_bb <- ggplot(j, aes(eeg, diff)) + geom_point(size = 2.5) +
 print(p_bb)
 ggsave(file.path(params$out_dir, "primary_brain_behaviour.png"), p_bb, width = 5.5, height = 5)
 ```
-
-# 6. Not yet included
-
-* **Trial-level analyses** (correct vs incorrect, insight vs analytic):
-  `eeg_trial_features.csv` joined to trial-level RAT behaviour by
-  `subject × session × trial`.
-* **AUT EEG:** needs the AUT speech-marker codes.
-* **Topographies:** cluster-based permutation statistics.
 
 ```{r session-info}
 sessionInfo()

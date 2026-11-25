@@ -1,49 +1,47 @@
 % =====================================================================
 % AUT_eeg_features.m
 % ---------------------------------------------------------------------
-% EEG features from the cleaned AUT recordings (PostICA_*.set written by
-% RAT_preprocessing.m with EEG_TASK=AUT). Counterpart of RAT_eeg_features.m;
-% statistics are done in R.
+% EEG features from the preprocessed AUT recordings (PostICA_*.set from
+% EEG_preprocessing.m with EEG_TASK=AUT). Statistics are in AUT_EEG_stats.Rmd.
 %
 % Windows (utils/aut_item_windows.m), test items only (the first of 4 items
 % is the practice item):
 %   fix    : pre-item fixation, 100 + 0.5 s -> 101 (task baseline)
 %   word   : object word on screen, 101 + 0.5 s -> first 102
-%   think  : silent idea generation, one window per 102 -> 103 gap of >= 1 s
-%            (shorter gaps are speech continuations: the task stops every voice
-%            recording after ~1.06 s), [102 + 1 s, 103 - 0.5 s], or the last
-%            102 -> end of the item. Each think window is linked to the response
-%            it precedes (resp_no within the item).
-%   speech : speech periods (EEG.etc.speech_regions from preprocessing) within
-%            test items -- used only to check muscle contamination: gamma power
-%            over temporal sites should be much higher in speech than in think.
-% All windows skip flagged artefact (EEG.etc.bad_sample_mask) and, for non-speech
-% windows, the speech periods; pieces >= 1 s are kept.
+%   think  : silent idea generation, one window per 102 -> 103 gap of at least
+%            1 s (shorter gaps are speech continuations: the task stops every
+%            voice recording after ~1.06 s), [102 + 1 s, 103 - 0.5 s], and the
+%            last 102 -> end of the item. Each think window is linked to the
+%            response it precedes (resp_no within the item).
+%   speech : speech periods (EEG.etc.speech_regions) within test items, used
+%            only for the muscle-contamination check (temporal gamma power).
+% All windows skip flagged artefact (EEG.etc.bad_sample_mask), and non-speech
+% windows also skip the speech periods; pieces of at least 1 s are kept.
+% Session values are duration-weighted means over windows.
 %
-% Features: absolute and fixation-relative band power per ROI and channel,
-% Lempel-Ziv complexity in 2-s segments of the think windows (Schartner et al.
-% 2017), ROI spectra for aperiodic fitting (fit_aperiodic.py), and an
+% Features (as for the RAT): band power per channel and ROI, absolute and
+% relative to fixation (dB); Lempel-Ziv complexity in 2-s segments of the think
+% windows; ROI spectra for the aperiodic fits (fit_aperiodic.py); an
 % interval-level table (one row per think window x ROI) for joining with the
-% coded AUT responses.
+% coded responses. ROIs as for the RAT plus TEMP (T7 T8 TP7 TP8 FT7 FT8).
 %
-% Outputs (RESULTS_DIR): aut_session_bandpower.csv, aut_channel_bandpower.csv,
-% aut_session_lzc.csv, aut_roi_spectra.csv, aut_interval_features.csv,
-% aut_session_info.csv
-% Run on the server:  matlab -nodisplay -batch "AUT_eeg_features"
-% Quick test:         EEG_ONLY_SUBJECTS="10" matlab -nodisplay -batch "AUT_eeg_features"
+% Outputs (<run folder>/features/): aut_session_bandpower.csv,
+% aut_channel_bandpower.csv, aut_session_lzc.csv, aut_roi_spectra.csv,
+% aut_interval_features.csv, aut_session_info.csv
+%
+% Usage (paths from eeg_config.m):
+%   matlab -nodisplay -batch "AUT_eeg_features"
+%   EEG_ONLY_SUBJECTS="10" matlab -nodisplay -batch "AUT_eeg_features"
 % =====================================================================
 
 clearvars;
-eeglab_path = '/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2';
-addpath(eeglab_path);
-addpath(fullfile(fileparts(mfilename('fullpath')), 'utils'));
+scriptDir = fileparts(mfilename('fullpath'));
+addpath(scriptDir, fullfile(scriptDir, 'utils'));
+cfg = eeg_config({'eeglab_path', 'alloc_xlsx', 'output_root'});
+addpath(cfg.eeglab_path);
 eeglab nogui;
 
-% ---- paths ----
-OutputRoot = strtrim(getenv('EEG_OUTPUT_ROOT'));
-if isempty(OutputRoot), OutputRoot = '/data2/2104/source_data/outputs'; end
-OutputBase  = fullfile(OutputRoot, 'AUT_preprocessing', 'run_20261124_ica1hz');
-ALLOC_XLSX  = '/data2/2104/AnalysisScripts/Allocations.xlsx';
+OutputBase  = fullfile(cfg.output_root, 'AUT_preprocessing', cfg.run_name.AUT);
 RESULTS_DIR = fullfile(OutputBase, 'features');
 if ~exist(RESULTS_DIR, 'dir'), mkdir(RESULTS_DIR); end
 
@@ -74,23 +72,11 @@ ROIS = struct( ...
             {'T7','T8','TP7','TP8','FT7','FT8'}, ...   % bilateral temporal: muscle check
             {}});
 
-% ---- recordings to skip (fragments; the session's complete file is used) ----
-EXCLUDE_FILES = {'sub-21040012_ses0_AUT2', 'sub-21040012_ses0_AUT.', 'sub-21040075-ses-0-AUT-2'};
-
 % ---- Lempel-Ziv ----
 LZ_SEG_S = 2.0;  LZ_NSHUF = 3;  rng(2104);
 
-% ---- allocation: Session(1/2/3) -> EEG folder ses-(0/1/2) ----
-alloc = readtable(ALLOC_XLSX);
-alloc.Properties.VariableNames = matlab.lang.makeValidName(alloc.Properties.VariableNames);
-pidCol  = find(contains(lower(alloc.Properties.VariableNames),'partic'),1);
-doseCol = find(contains(lower(alloc.Properties.VariableNames),'dose'),1);
-sesCol  = find(contains(lower(alloc.Properties.VariableNames),'session'),1);
-allocPID = alloc{:,pidCol}; allocDose = string(alloc{:,doseCol}); allocSes = alloc{:,sesCol};
-cond = strings(size(allocDose));
-cond(contains(lower(allocDose),'placebo'))  = "placebo";
-cond(contains(lower(allocDose),'baseline')) = "baseline";
-cond(contains(allocDose,'mg'))              = "drug";
+% ---- allocation (EEG folder ses-0/1/2 = task session 1/2/3) ----
+A = read_allocation(cfg.alloc_xlsx);
 
 bandNames = string(BANDS(:,1))';
 allWins   = {'fix','word','think','speech'};
@@ -110,11 +96,11 @@ for i = 1:numel(sets)
     [~, subjectID] = fileparts(sesPath);
     subjNum = mod(str2double(regexp(subjectID,'\d+','match','once')), 10000);
     if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNum, ONLY_SUBJECTS), continue; end
-    if any(contains(setName, EXCLUDE_FILES)), fprintf('  [skip file] %s\n', setName); continue; end
+    if is_excluded_set(setName, 'AUT'), fprintf('  [skip file] %s\n', setName); continue; end
     allocSessNum = str2double(regexp(sessionName,'\d+','match','once')) + 1;
-    aRow = find(allocPID==subjNum & allocSes==allocSessNum, 1);
+    aRow = find(A.pid==subjNum & A.session==allocSessNum, 1);
     if isempty(aRow), fprintf('  [no alloc] %s / %s\n', subjectID, sessionName); continue; end
-    thisCond = cond(aRow);
+    thisCond = A.cond(aRow);
     fprintf('  [%2d/%2d] %s / %s -> %s\n', i, numel(sets), subjectID, sessionName, thisCond);
 
     try
@@ -124,7 +110,7 @@ for i = 1:numel(sets)
         labels = string({EEG.chanlocs(chans).labels});
         X = EEG.data(chans, :);
 
-        % events in time order (bad stretches are flagged, not cut, so all survive)
+        % events in time order
         E = eeg_event_codes(EEG, C.IDEA);
         bad = bad_intervals(EEG, E);
         keep = ~isnan(E.codes) & ~E.isBoundary;
@@ -139,7 +125,7 @@ for i = 1:numel(sets)
         spW = {};
         for r = 1:size(speech, 1)
             if speech(r,1) < testStart, continue; end
-            pc = split_bad(speech(r,1), speech(r,2), bad, round(P.MIN_WIN_S * fs));
+            pc = split_excluding(speech(r,1), speech(r,2), bad, round(P.MIN_WIN_S * fs));
             if ~isempty(pc), spW{end+1} = pc; end %#ok<AGROW>
         end
 
@@ -200,29 +186,10 @@ for i = 1:numel(sets)
         end
 
         % ---- interval-level features + LZc (think windows)
-        segLen = round(LZ_SEG_S * fs);
         nInt = numel(idx.think);
-        lzInt = nan(nInt, numel(ROIS)); nSeg = zeros(nInt, 1);
+        [lzInt, nSeg] = lz_session(X, {W(idx.think).pieces}, round(LZ_SEG_S * fs), roiIdx, LZ_NSHUF);
         for t = 1:nInt
             w = W(idx.think(t));
-            chLZ = [];
-            for pc = 1:size(w.pieces, 1)
-                p0 = w.pieces(pc,1); p1 = w.pieces(pc,2);
-                for sg = 1:floor((p1 - p0 + 1) / segLen)
-                    a0 = p0 + (sg-1)*segLen;
-                    seg = double(X(:, a0:a0+segLen-1));
-                    v = zeros(numel(chans), 1);
-                    for c = 1:numel(chans), v(c) = lzc_normalized(seg(c,:), LZ_NSHUF); end
-                    chLZ(:, end+1) = v; %#ok<AGROW>
-                end
-            end
-            nSeg(t) = size(chLZ, 2);
-            if nSeg(t) > 0
-                chMean = mean(chLZ, 2);
-                for r = 1:numel(ROIS)
-                    if ~isempty(roiIdx{r}), lzInt(t, r) = mean(chMean(roiIdx{r})); end
-                end
-            end
             Pt = reshape(S.think.psd(t,:,:), numel(chans), numel(FGRID));
             for r = 1:numel(ROIS)
                 ci = roiIdx{r}; if isempty(ci), continue; end
@@ -281,35 +248,4 @@ function M = wmean(psd, dur, nC, nF)
 % duration-weighted mean over windows of a windows x chans x freqs array
 wts = dur(:) / sum(dur);
 M = reshape(sum(psd .* wts, 1, 'omitnan'), nC, nF);
-end
-
-function P = piece_spectra(data, pieces, fs, winS, ovlp, fgrid)
-% PSD per window on fgrid (linear power): windows x chans x freqs; a window's
-% spectrum is the length-weighted mean of its pieces' Welch spectra.
-nT = numel(pieces); nC = size(data, 1);
-P = nan(nT, nC, numel(fgrid));
-for t = 1:nT
-    pc = pieces{t};
-    acc = zeros(nC, numel(fgrid)); wsum = 0;
-    for k = 1:size(pc, 1)
-        seg = data(:, pc(k,1):pc(k,2));
-        len = size(seg, 2);
-        for c = 1:nC
-            [pxx, f] = local_welch(seg(c,:), fs, winS, ovlp);
-            acc(c,:) = acc(c,:) + len * interp1(f, pxx, fgrid, 'linear', NaN);
-        end
-        wsum = wsum + len;
-    end
-    if wsum > 0, P(t,:,:) = reshape(acc / wsum, 1, nC, numel(fgrid)); end
-end
-end
-
-function pcs = split_bad(a, b, bad, minLen)
-% pieces of [a, b] avoiding the bad intervals, each >= minLen samples
-pcs = zeros(0, 2); cur = a;
-for k = find(bad(:,1) <= b & bad(:,2) >= a)'
-    if bad(k,1) - 1 - cur >= minLen, pcs(end+1,:) = [cur, bad(k,1) - 1]; end %#ok<AGROW>
-    cur = max(cur, bad(k,2) + 1);
-end
-if b - cur >= minLen, pcs(end+1,:) = [cur, b]; end
 end

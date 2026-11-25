@@ -1,117 +1,125 @@
+% =====================================================================
+% EEG_preprocessing.m
+% ---------------------------------------------------------------------
+% Preprocessing of the RAT or AUT recordings (BioSemi BDF, 64 scalp channels).
+%
+%   1  import, standard 10-05 channel locations, scalp channels only
+%   2  resample to 512 Hz
+%   3  line noise: CleanLine at 60 Hz (narrow band, rank-preserving)
+%   4  clean_rawdata: 0.25-Hz high-pass (transition 0.25-0.75 Hz), flat (5 s),
+%      correlation (0.8) and line-noise (4 SD) channel rejection, ASR burst
+%      repair (SD 20). Bad time windows (clean_windows, max 25% bad channels,
+%      power z > 7) are flagged in EEG.etc.bad_sample_mask but NOT removed, so
+%      the timeline and all event markers are kept; analyses skip them.
+%   5  speech-aware ICA (runica, full rank): trained on a 1-Hz high-passed copy
+%      with speech periods and flagged windows left out; weights applied to
+%      the 0.25-Hz data. ICLabel: muscle, eye and line-noise components with
+%      probability >= 0.8 removed.
+%   6  spherical interpolation of rejected channels, average reference
+%   7  if 60-Hz line noise is still detected (Zapline-plus coarse rule:
+%      peak > 4 dB above a 6-Hz baseline), Zapline-plus within 55-65 Hz
+%      (fallback: wide CleanLine at 60/120/180 Hz)
+%
+% Speech periods (EEG.etc.speech_regions, [start end] samples) are saved for
+% the feature scripts:
+%   RAT: [space-bar press (203) - 0.412 s, insight-rating onset (204)]
+%   AUT: [voice key (103) - 0.412 s, next green "+" (102) + 1 s]; the AUT task
+%        stops each voice recording after ~1.06 s even mid-speech, so ongoing
+%        speech re-triggers 103 and overlapping regions are merged.
+%   If no end marker precedes the next trial, a region lasts 2 s.
+%
+% Outputs per recording (in <output_root>/<TASK>_preprocessing/<run>/<sub>/<ses>/):
+% PreICA_*.set, PostICA_*.set (analysis data), PSD_*.png/.fig (spectrum after
+% each step); QC_summary.csv/.mat in the run folder (one row per recording).
+%
+% Usage (paths from eeg_config.m):
+%   EEG_TASK=RAT matlab -nodisplay -batch "EEG_preprocessing"
+%   EEG_TASK=AUT matlab -nodisplay -batch "EEG_preprocessing"
+%   EEG_ONLY_SUBJECTS="10 12"   process only these participants
+% Recordings already processed (PostICA set exists) are skipped.
+% =====================================================================
+
 clearvars;
-cd('/data2/2104')
-eeglab_path = '/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2'
-addpath(genpath('/home/zsayali1/eeglab_plugins/zapline-plus'));
-addpath(eeglab_path);
-eeglab nogui;
+scriptDir = fileparts(mfilename('fullpath'));
+addpath(scriptDir, fullfile(scriptDir, 'utils'));
+cfg = eeg_config({'data_root', 'eeglab_path'});
+if ~isempty(cfg.zapline_path), addpath(genpath(cfg.zapline_path)); end
+addpath(cfg.eeglab_path);
 
-% Line Noise row = [0.8 1.0]: components ICA isolates as line noise are removed.
-ICLabel = [
-    NaN NaN; %Brain
-    0.8 1.0; %Muscle
-    0.8 1.0; %Eye
-    NaN NaN; %Heart
-    0.8 1.0; %Line Noise
-    NaN NaN; %Channel Noise
-    NaN NaN; %Other
-];
-
-% =====================================================================
-% TASK SELECTION, EVENT CODES AND SPEECH-AWARE SETTINGS
-% =====================================================================
-% Choose the task without editing this file:
-%   EEG_TASK=AUT matlab -nodisplay -batch "RAT_preprocessing"
-% Optional quick test on some subjects:  EEG_ONLY_SUBJECTS="10 12" (space-separated)
-% Optional output location:  EEG_OUTPUT_ROOT=/path/you/can/write (default /data2/2104/source_data/outputs)
 TASK = upper(strtrim(getenv('EEG_TASK')));
 if isempty(TASK), TASK = 'RAT'; end
 
-LAGTIME      = 0.012;  % marker lag (s); true speech onset assumed slightly earlier
-PRE_BUFFER_S = 0.4;    % additional back-off before speech onset for pre-articulatory EMG
-FIXED_DUR_S  = 2.0;    % fallback speech span after onset if no end marker is found
+% ICLabel thresholds [min max] per class; NaN = never removed
+ICLabel = [
+    NaN NaN;   % brain
+    0.8 1.0;   % muscle
+    0.8 1.0;   % eye
+    NaN NaN;   % heart
+    0.8 1.0;   % line noise
+    NaN NaN;   % channel noise
+    NaN NaN];  % other
+
+% ---- event codes and speech regions -----------------------------------
+LAGTIME      = 0.012;  % marker lag (s): speech starts slightly before the marker
+PRE_BUFFER_S = 0.4;    % further back-off for pre-articulatory muscle activity
+FIXED_DUR_S  = 2.0;    % speech duration if no end marker is found
 
 switch TASK
     case 'RAT'
         % RATgame/RATtrialstructure.m
         FILE_GLOB     = '*RAT*.bdf';
         FIXATIONSTART = 200;
-        FIXATIONEND   = 201;
-        IDEACODE      = 202;
         SPEAK_CODE    = 203;   % space bar pressed: speech onset
-        SPEECH_END    = 204;   % insight rating begins -> speech is finished by here
-        SPEECH_TAIL_S = 0;     % speech ends at the 204 marker itself
-        RUN_NAME      = 'run_20261123_ica1hz';
-        EXCLUDE_FILES = {};
+        SPEECH_END    = 204;   % insight rating begins: speech is over
+        SPEECH_TAIL_S = 0;
     case 'AUT'
-        % AUT/AUTTrialstructure.m: 100 fixation -> 101 -> object word (3.2 s) ->
-        % 102 green "+" (idea generation) -> 103 when the microphone level
-        % exceeds 0.1 (voice key = speech onset) -> recording -> 102 again.
-        % ListenToSilence.m ends every recording after ~1.06 s, even mid-speech,
-        % so 102 often arrives while the participant is still talking and the
-        % continuing speech re-triggers 103 within < 1 s (aut_event_check: all
-        % 103 -> 102 periods are 1.04-1.07 s; 16% of 102 -> 103 gaps are < 1 s).
-        % Speech region = [103 - lag - PRE_BUFFER, next 102 + SPEECH_TAIL_S];
-        % overlapping regions merge, so speech continuations form one region.
+        % AUT/AUTTrialstructure.m: 100 fixation -> 101 object word (3.2 s) ->
+        % 102 green "+" (idea generation) -> 103 voice key (speech onset) ->
+        % recording (~1.06 s) -> 102 again
         FILE_GLOB     = '*AUT*.bdf';
         FIXATIONSTART = 100;
-        FIXATIONEND   = 101;
-        IDEACODE      = 102;
         SPEAK_CODE    = 103;
         SPEECH_END    = 102;   % the next 102 after a 103 (recording stopped)
-        SPEECH_TAIL_S = 1.0;   % speech may continue ~1 s past the next 102
-        RUN_NAME      = 'run_20261124_ica1hz';
-        % fragments: 12 baseline practice-only file (test items are in
-        % *_AUT_test.bdf); 75 baseline 1-item restart (main file is complete)
-        EXCLUDE_FILES = {'sub-21040012_ses0_AUT.bdf', 'sub-21040012_ses0_AUT2.bdf', 'sub-21040075-ses-0-AUT-2.bdf'};  % 12 AUT2: 2-response fragment
+        SPEECH_TAIL_S = 1.0;   % speech may continue ~1 s past that 102
     otherwise
-        error('Unknown TASK %s (use RAT or AUT)', TASK);
+        error('Unknown EEG_TASK %s (use RAT or AUT)', TASK);
 end
+EXCLUDE_FILES = strcat(excluded_recordings(TASK), '.bdf');
 fprintf('TASK = %s\n', TASK);
 
-% --- Bad-window criterion (flagged, not removed; see Step 6) -----------
+% ---- bad-window criterion (flagged, not removed) -----------------------
 WINDOW_CRIT     = 0.25;      % max fraction of bad channels in a window
 WINDOW_CRIT_TOL = [-Inf 7];  % power z-score tolerances
 
-% --- ICA training filter ----------------------------------------------
-% ICA is trained on a 1-Hz high-passed COPY (better decompositions; Winkler
-% et al. 2015, Klug & Gramann 2021) and the weights are applied to the
-% analysis data, which keep the 0.25-Hz high-pass.
+% ---- ICA training high-pass (Winkler et al. 2015; Klug & Gramann 2021) --
 ICA_HP_HZ = 1;
 
-% --- Channel selection -----------------------------------------------
-% Channels 65-70 are BioSemi externals (EXG1-EXG6). Keep scalp only.
-N_SCALP      = 64;
+% ---- channels: 1-64 scalp; 65-70 are BioSemi externals (EXG1-6) -------
+N_SCALP = 64;
 
-% --- EARLY line-noise pass (Step 5, before ICA) ----------------------
-% cleanline preserves rank (per-channel sinusoid subtraction), so it is the
-% safe pre-ICA choice. Narrow band + NO scanforlines: on clean files this
-% barely touches the data and cannot distort it (fixes the earlier regression
-% where widening + scanning made good files worse). Zapline is NOT used here
-% because its spatial-subspace removal would cost rank and reintroduce the
-% ICA muscle-fragmentation we fixed by keeping ICA full-rank.
+% ---- step 3: CleanLine before ICA ---------------------------------------
+% Per-channel sinusoid subtraction keeps the data full rank for ICA (Zapline
+% removes spatial components, so it is only used after ICA, in step 7).
 EARLY_LINEFREQ   = 60;
 EARLY_BANDWIDTH  = 2;    % ~59-61 Hz
-EARLY_SCAN       = 0;    % assume exactly 60; do not hunt for a peak
+EARLY_SCAN       = 0;    % no search for the peak frequency
 
-% --- Line-noise flag (Zapline-plus coarse detection rule) ------------
-% 6 Hz detection window (detectionWinsize) and a 4 dB peak-vs-baseline
-% threshold (coarseFreqDetectPowerDiff) -- the published Zapline-plus rule.
+% ---- line-noise flag: Zapline-plus coarse detection rule ---------------
+% 6-Hz detection window (detectionWinsize), 4-dB threshold
+% (coarseFreqDetectPowerDiff)
 FLAG_LINEFREQ = 60;
 FLAG_WINHZ    = 6;
 FLAG_DB       = 4;
 
-% --- FINAL conditional cleanup (only on flagged files) ---------------
-% Zapline-plus adapts per file (auto detects the line, chunk-wise component
-% removal) -- the right tool for the strong / drifting line noise cleanline
-% cannot handle. Runs AFTER ICA so its rank cost is harmless.
-ZAP_MINFREQ = 55;       % constrain auto-detection to the mains neighbourhood
+% ---- step 7: Zapline-plus on flagged recordings only -------------------
+ZAP_MINFREQ = 55;       % search for the noise frequency within 55-65 Hz
 ZAP_MAXFREQ = 65;
-% Fallback if the zapline-plus plugin is not installed on this machine:
+% fallback if Zapline-plus is not installed
 FALLBACK_LINEFREQS  = [60 120 180];
 FALLBACK_BANDWIDTH  = 8;
 FALLBACK_SCAN       = 1;
 
-% --- PSD QC settings -------------------------------------------------
+% ---- spectra for QC ----------------------------------------------------
 PSD_FOI      = [1 120];
 PSD_WINSEC   = 2;
 PSD_OVERLAP  = 0.5;
@@ -119,21 +127,17 @@ PSD_LINEFREQ = 60;
 PSD_CHANS    = 1:64;     % scalp channels only
 % =====================================================================
 
-% Base directory that CONTAINS the sub_* folders, i.e. ...\source_data
-DIR = '/data2/2104/source_data';
-OutputRoot = strtrim(getenv('EEG_OUTPUT_ROOT'));         % optional override of the output location
-if isempty(OutputRoot), OutputRoot = '/data2/2104/source_data/outputs'; end
-OutputBase = fullfile(OutputRoot, [TASK '_preprocessing'], RUN_NAME);  % new run folder: earlier runs are kept
+DIR = cfg.data_root;
+OutputRoot = cfg.output_root;
+OutputBase = fullfile(OutputRoot, [TASK '_preprocessing'], cfg.run_name.(TASK));
+ChanLocsDir = fullfile(cfg.eeglab_path, 'plugins', 'dipfit', 'standard_BEM', 'elec', 'standard_1005.elc');
 
-ChanLocsDir='/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2/plugins/dipfit/standard_BEM/elec/standard_1005.elc';
-
-cd(eeglab_path);
+startDir = pwd; cd(cfg.eeglab_path);
 eeglab nogui;
-% In 'nogui' mode the cleanline plugin does not put its helper subfolders on
-% the path (hlp_varargin2struct). Add ONLY cleanline's folders: adding other
-% plugins with genpath (e.g. ICLabel's matconvnet tree) shadows their compiled
-% MEX files and breaks ICLabel.
-plugDir = fullfile(eeglab_path, 'plugins');
+cd(startDir);
+% In 'nogui' mode CleanLine's helper folders are not on the path. Add only
+% those: genpath over all plugins shadows ICLabel's compiled MEX files.
+plugDir = fullfile(cfg.eeglab_path, 'plugins');
 d = dir(fullfile(plugDir, 'cleanline*'));
 for k = find([d.isdir])
     addpath(genpath(fullfile(plugDir, d(k).name)));
@@ -152,38 +156,36 @@ fprintf('Output folder: %s\n', OutputBase);
 
 HAVE_ZAPLINE = exist('clean_data_with_zapline_plus_eeglab_wrapper', 'file') == 2;
 if HAVE_ZAPLINE
-    disp('zapline-plus found: flagged files will be cleaned with Zapline-plus.');
+    disp('Zapline-plus found: flagged recordings will be cleaned with Zapline-plus.');
 else
-    warning('zapline-plus NOT on path -- flagged files will fall back to wide cleanline.');
+    warning('Zapline-plus not on the path: flagged recordings will be cleaned with wide CleanLine.');
 end
 
-% quick test mode: preprocess only these subject numbers ([] = all)
-ONLY_SUBJECTS = [];      % e.g. [10] for a first check before the full batch
+% optional subset of participants (EEG_ONLY_SUBJECTS="10 12")
+ONLY_SUBJECTS = [];
 envSubs = strtrim(getenv('EEG_ONLY_SUBJECTS'));
 if ~isempty(envSubs), ONLY_SUBJECTS = str2num(envSubs); end %#ok<ST2NM>
 if ~isempty(ONLY_SUBJECTS), fprintf('Only subjects: %s\n', mat2str(ONLY_SUBJECTS)); end
 
-% batch QC accumulator: one row per processed file. Rows from earlier runs in
-% the same output folder are kept (files skipped as already processed would
-% otherwise drop out of QC_summary.csv).
+% QC table: one row per recording; rows written by earlier runs into the same
+% folder are kept for recordings not processed in this run.
 QC = struct([]);
 qcPath = fullfile(OutputBase, 'QC_summary.csv');
 QC_prev = table();
 if exist(qcPath, 'file'), QC_prev = readtable(qcPath, 'TextType', 'string'); end
 
-% iterate subjects: folders named sub_XXXXXXXX
+% participants: folders sub-XXXXXXXX
 subs = dir(fullfile(DIR, 'sub-*'));
 subs = subs([subs.isdir]);
 subs = subs(~startsWith({subs.name}, '.'));
 
 for xloop = 1:length(subs)
 
-    subjectID = subs(xloop).name;                 % e.g. sub_21040010
+    subjectID = subs(xloop).name;                 % e.g. sub-21040010
     subjectfolder = fullfile(DIR, subjectID);
     subjNumLoop = mod(str2double(regexp(subjectID, '\d+', 'match', 'once')), 10000);
     if ~isempty(ONLY_SUBJECTS) && ~ismember(subjNumLoop, ONLY_SUBJECTS), continue; end
 
-    % iterate sessions 0 through 2
     for sess = 0:2
 
         sessionName = sprintf('ses-%d', sess);
@@ -196,7 +198,7 @@ for xloop = 1:length(subs)
             continue; 
         end
 
-        % grab the RAT bdf (glob avoids the sub_ vs sub- naming mismatch)
+        % task recordings in this session folder
         bdfFiles = dir(fullfile(eegFolder, FILE_GLOB));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, '.'));
         bdfFiles = bdfFiles(~startsWith({bdfFiles.name}, 'EMPTY', 'IgnoreCase', true));
@@ -223,29 +225,29 @@ for xloop = 1:length(subs)
 
             disp(['Processing: ' subjectID ' / ' sessionName ' / ' bdfName]);
 
-            % reset per-file PSD snapshots (store spectra, not full data copies)
+            % spectra after each step, for the QC figure
             psdF = {}; psdP = {}; psdLabel = {};
 
-            %% STEP 1: import data (BDF / BioSemi)
+            %% 1: import (BioSemi BDF)
             EEG = pop_biosig(fullfile(eegFolder, bdfName));
 
-            %% Step 3: look up channel locations, keep SCALP channels only
+            %  channel locations, scalp channels only
             EEG = pop_chanedit(EEG, 'lookup', ChanLocsDir);
             EEG = pop_select(EEG, 'channel', 1:min(N_SCALP, EEG.nbchan));
-            OGEEG = EEG;                    % scalp montage, used to interpolate back later
+            OGEEG = EEG;                    % full montage, for interpolation in step 6
 
             % --- PSD snapshot: raw -----------------------------------------
             [pf, pp] = psd_snapshot(EEG, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '1 raw';
-            [~, line60_raw] = zapline_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
+            [~, line60_raw] = line_noise_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
 
-            %% Step 4: Downsample
+            %% 2: resample
             EEG = pop_resample(EEG, 512);
 
             [pf, pp] = psd_snapshot(EEG, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '2 downsampled';
 
-            %% Step 5: EARLY line noise -- cleanline, narrow + no scan (rank-preserving)
+            %% 3: CleanLine at 60 Hz
             EEG = pop_cleanline(EEG, 'linefreqs', EARLY_LINEFREQ, ...
                                      'bandwidth', EARLY_BANDWIDTH, ...
                                      'scanforlines', EARLY_SCAN, ...
@@ -255,13 +257,9 @@ for xloop = 1:length(subs)
             [pf, pp] = psd_snapshot(EEG, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '3 line-noise removed';
 
-            %% Step 6: Remove bad channels (do NOT interpolate yet -- keeps ICA full-rank)
-            % ASR repairs bursts in place (BurstRejection off). Bad time windows are
-            % NOT cut out: cutting deletes the event markers inside them (whole RAT
-            % trials were lost when a 202/203 fell in a cut, and psilocybin sessions
-            % lose ~2-3x more data). Instead the same window criterion is computed and
-            % stored as a mask (EEG.etc.bad_sample_mask, true = bad); the timeline and
-            % every marker stay intact, and analyses skip the masked samples.
+            %% 4: high-pass, bad channels (removed, interpolated after ICA), ASR
+            % ASR repairs bursts in place. Bad windows are flagged rather than cut,
+            % because cutting also deletes the event markers inside them.
             rng(2104);                                   % RANSAC channel check is random
             EEG = pop_clean_rawdata(EEG,...
                 'FlatlineCriterion',5,...
@@ -272,13 +270,13 @@ for xloop = 1:length(subs)
                 'WindowCriterion','off', ...
                 'BurstRejection','off',...
                 'Distance','Euclidian');
-            % same window criterion clean_rawdata would apply (clean_artifacts calls
-            % clean_windows on the burst-repaired data); keep only the mask
+            % window criterion as in clean_artifacts, applied to the repaired data;
+            % only the mask is kept
             [~, keepMask] = clean_windows(EEG, WINDOW_CRIT, WINDOW_CRIT_TOL);
             EEG.etc.clean_sample_mask = logical(keepMask(:))';   % true = clean (clean_rawdata convention)
             EEG.etc.bad_sample_mask   = ~EEG.etc.clean_sample_mask;
 
-            % ---- capture channel/sample rejection metrics (masks are fresh here)
+            % channel rejection and flagged samples for QC
             if isfield(EEG.etc, 'clean_channel_mask')
                 chMask         = logical(EEG.etc.clean_channel_mask(:))';
                 nChanIn        = numel(chMask);
@@ -291,21 +289,16 @@ for xloop = 1:length(subs)
                 nChanRemoved   = 0;
                 chanRemovedStr = '';
             end
-            if isfield(EEG.etc, 'clean_sample_mask')
-                smMask         = logical(EEG.etc.clean_sample_mask(:))';
-                pctSampRemoved = 100 * sum(~smMask) / numel(smMask);
-            else
-                pctSampRemoved = 0;
-            end
+            pctSampFlagged = 100 * mean(EEG.etc.bad_sample_mask);
 
-            dataRank = nChanKept;   % ICA runs on kept, un-referenced channels -> full rank
+            dataRank = nChanKept;   % ICA on the kept, not yet re-referenced channels
 
             [pf, pp] = psd_snapshot(EEG, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '4 chan reject + ASR';
 
-            PREstudy = pop_saveset(EEG,'filename', ['PreICA_' subjectID '_' sessionName,'_' bdfStem], 'filepath', Outputfolderpath);
+            pop_saveset(EEG,'filename', ['PreICA_' subjectID '_' sessionName,'_' bdfStem], 'filepath', Outputfolderpath);
 
-            %% Step 7: Run ICA  (SPEECH-AWARE: train on non-speech data), FULL RANK
+            %% 5: ICA trained on non-speech, non-flagged data (1-Hz high-passed copy)
             EEGtemp = EEG;
             fs = EEGtemp.srate;
 
@@ -329,7 +322,7 @@ for xloop = 1:length(subs)
             nSpeak     = numel(speakIdx);
 
             if isempty(speakIdx)
-                warning('No speak markers (%d) in %s -- running ICA on full data.', ...
+                warning('No speech markers (%d) in %s: ICA trained on all non-flagged data.', ...
                         SPEAK_CODE, bdfName);
                 speechAware = false;
                 EEGtemp.etc.speech_regions = zeros(0, 2);
@@ -351,7 +344,7 @@ for xloop = 1:length(subs)
                     sLat = lat(speakIdx(s));
                     startLat = sLat - LAGTIME*fs - PRE_BUFFER_S*fs;
                     nextEnd  = lat(endIdx(lat(endIdx) > sLat));
-                    nextFix  = lat(fixIdx(lat(fixIdx) > sLat));     % next trial: speech is over
+                    nextFix  = lat(fixIdx(lat(fixIdx) > sLat));     % next trial
                     if ~isempty(nextEnd) && (isempty(nextFix) || nextEnd(1) < nextFix(1))
                         endLat = nextEnd(1) + SPEECH_TAIL_S*fs;
                     else
@@ -373,8 +366,8 @@ for xloop = 1:length(subs)
                     end
                 end
 
-                EEGtemp.etc.speech_regions = speechRegions;   % [start end] samples, for the feature scripts
-                % also leave flagged-bad stretches out of ICA training
+                EEGtemp.etc.speech_regions = speechRegions;   % [start end] samples
+                % speech and flagged windows are left out of ICA training
                 exclRegions = merge_regions([speechRegions; mask_regions(EEGtemp.etc.bad_sample_mask)]);
                 EEGtrain = eeg_eegrej(EEGtemp, exclRegions);
                 EEGtrain = pop_eegfiltnew(EEGtrain, 'locutoff', ICA_HP_HZ);
@@ -411,17 +404,16 @@ for xloop = 1:length(subs)
             [pf, pp] = psd_snapshot(EEGtemp, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '5 post-ICA';
 
-            %% Step 8: Interpolate removed channels back (AFTER ICA)
+            %% 6: interpolate rejected channels, average reference
             EEGtemp = pop_interp(EEGtemp, eeg_mergelocs(OGEEG.chanlocs), 'spherical');
 
-            %% Step 9: Rereference (average), AFTER interpolation
             EEGtemp = pop_reref(EEGtemp, []);
 
             [pf, pp] = psd_snapshot(EEGtemp, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
             psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = '6 interp + reref';
-            [flagFinal, line60_final] = zapline_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
+            [flagFinal, line60_final] = line_noise_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
 
-            %% Step 10: CONDITIONAL line-noise cleanup -- only if still flagged
+            %% 7: residual line noise: Zapline-plus if still flagged
             zapApplied      = false;
             zapMethod       = "none";
             zapNoiseFreq    = NaN;
@@ -432,8 +424,8 @@ for xloop = 1:length(subs)
             if flagFinal
                 if HAVE_ZAPLINE
                     zapMethod = "zapline";
-                    zapCfg = struct('noisefreqs', [], ...      % auto-detect the line...
-                                    'minfreq',    ZAP_MINFREQ, ... % ...within the mains band
+                    zapCfg = struct('noisefreqs', [], ...      % detected within min/maxfreq
+                                    'minfreq',    ZAP_MINFREQ, ...
                                     'maxfreq',    ZAP_MAXFREQ, ...
                                     'plotResults', 0);
                     EEGtemp.icaact = [];
@@ -443,7 +435,7 @@ for xloop = 1:length(subs)
                         try, zapNoiseFreq   = EEGtemp.etc.zapline.config.noisefreqs(1); catch, end
                         try, zapNremoveMean = mean(EEGtemp.etc.zapline.analyticsResults.NremoveFinal(:), 'omitnan'); catch, end
                     catch err
-                        warning('Zapline failed on %s (%s) -- falling back to cleanline.', bdfName, err.message);
+                        warning('Zapline-plus failed on %s (%s): using CleanLine.', bdfName, err.message);
                         zapMethod = "cleanline_fallback";
                         EEGtemp.icaact = [];
                         EEGtemp = pop_cleanline(EEGtemp, 'linefreqs', FALLBACK_LINEFREQS, ...
@@ -462,7 +454,7 @@ for xloop = 1:length(subs)
 
                 [pf, pp] = psd_snapshot(EEGtemp, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP);
                 psdF{end+1} = pf; psdP{end+1} = pp; psdLabel{end+1} = ['7 ' char(zapMethod)];
-                [flagAfter, line60_after] = zapline_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
+                [flagAfter, line60_after] = line_noise_flag(pf, pp, FLAG_LINEFREQ, FLAG_WINHZ, FLAG_DB);
 
                 if flagAfter, statusStr = 'still flagged'; else, statusStr = 'cleared'; end
                 fprintf('    line flag: 60 Hz %.1f dB -> %s -> %.1f dB (%s)\n', ...
@@ -471,19 +463,19 @@ for xloop = 1:length(subs)
 
             POSTstudy = pop_saveset(EEGtemp,'filename', ['PostICA_' subjectID '_' sessionName, '_' bdfStem], 'filepath',Outputfolderpath);
 
-            % --- overlay all stages and save PNG + FIG ---------------------
+            % spectra after each step
             pngPath = fullfile(Outputfolderpath, ['PSD_' subjectID '_' sessionName '_' bdfStem '.png']);
             figPath = fullfile(Outputfolderpath, ['PSD_' subjectID '_' sessionName '_' bdfStem '.fig']);
             plot_and_save_psd(psdF, psdP, psdLabel, PSD_FOI, PSD_LINEFREQ, pngPath, figPath);
 
-            % --- if line noise flagged, show WHICH channels carry it --------
+            % flagged recordings: channels with the most line noise
             if flagFinal
                 chanPng = fullfile(Outputfolderpath, ['PSDchan_' subjectID '_' sessionName '_' bdfStem '.png']);
                 plot_channelwise_psd(EEGtemp, PSD_CHANS, PSD_WINSEC, PSD_OVERLAP, ...
                                      PSD_FOI, PSD_LINEFREQ, chanPng);
             end
 
-            % --- append this file's QC row ---------------------------------
+            % QC row
             row = struct( ...
                 'subject',             string(subjectID), ...
                 'session',             string(sessionName), ...
@@ -491,7 +483,7 @@ for xloop = 1:length(subs)
                 'n_chan_in',           nChanIn, ...
                 'n_chan_removed',      nChanRemoved, ...
                 'chan_removed',        string(chanRemovedStr), ...
-                'pct_samples_removed', round(pctSampRemoved, 2), ...
+                'pct_samples_removed', round(pctSampFlagged, 2), ...   % flagged (kept in the data)
                 'data_rank',           dataRank, ...
                 'n_IC_total',          nICtotal, ...
                 'n_IC_removed',        nICremoved, ...
@@ -521,9 +513,7 @@ for xloop = 1:length(subs)
     end
 end
 
-% =====================================================================
-% Final QC table
-% =====================================================================
+% ---- QC table ----------------------------------------------------------
 if ~isempty(QC)
     T = qc_merge(QC_prev, struct2table(QC));
     writetable(T, qcPath);
@@ -532,15 +522,14 @@ if ~isempty(QC)
     disp(T);
     nFlag  = sum([QC.line_flagged]);
     nAfter = sum([QC.line_flagged_after]);
-    fprintf('%d file(s) flagged for line noise post-ICA; %d still flagged after cleanup.\n', nFlag, nAfter);
+    fprintf('%d recording(s) flagged for line noise after ICA; %d still flagged after cleanup.\n', nFlag, nAfter);
     fprintf('Saved: %s\n', fullfile(OutputBase, 'QC_summary.csv'));
 else
-    disp('No files were processed this run (all skipped or none found).');
+    disp('No recordings processed in this run (all skipped or none found).');
 end
 
-
 % =====================================================================
-% LOCAL FUNCTIONS
+% local functions
 % =====================================================================
 function T = qc_merge(Tprev, Tnew)
 % earlier QC rows for files not processed in this run + this run's rows
@@ -550,43 +539,13 @@ keep = ~ismember(string(Tprev.subject) + "|" + string(Tprev.session) + "|" + str
 try
     T = [Tprev(keep, :); Tnew];
 catch
-    T = Tnew;   % column sets differ (older run): keep only this run's rows
+    T = Tnew;   % column sets differ: keep only this run's rows
 end
 end
-
-function [f, pdb] = psd_snapshot(EEG, chans, winSec, overlap)
-data = EEG.data;
-if ndims(data) == 3, data = reshape(data, size(data,1), []); end
-if isempty(chans), chans = 1:size(data,1); end
-chans = chans(chans >= 1 & chans <= size(data,1));
-psdSum = []; f = [];
-for c = chans
-    [pxx, fv] = local_welch(double(data(c,:)), EEG.srate, winSec, overlap);
-    if isempty(psdSum), psdSum = zeros(1, numel(pxx)); f = fv; end
-    psdSum = psdSum + pxx;
-end
-pdb = 10*log10(psdSum / numel(chans) + eps);
-end
-
-
-function [flag, resid_db] = zapline_flag(f, pdb, noisefreq, winHz, threshDb)
-% Zapline-plus coarse line-noise rule on a channel-averaged log-PSD:
-% peak power at noisefreq vs the 'center' (baseline) power in a winHz window,
-% flagged if the difference exceeds threshDb (coarseFreqDetectPowerDiff).
-half = winHz/2;
-win  = (f >= noisefreq-half) & (f <= noisefreq+half);
-if ~any(win), flag = false; resid_db = NaN; return; end
-pk = (f >= noisefreq-1) & (f <= noisefreq+1);
-w  = pdb(win);
-base = mean(w(w <= median(w)));   % baseline from lower half of the window (excludes peak)
-resid_db = max(pdb(pk)) - base;
-flag = resid_db > threshDb;
-end
-
 
 function plot_channelwise_psd(EEG, chans, winSec, overlap, foi, linefreq, pngPath)
-% Every channel faint + mean bold; the 5 channels with most power at linefreq
-% coloured and named. Answers "is this 2 bad electrodes or the whole cap?".
+% All channels (grey), their mean (black) and the 5 channels with the most
+% power at linefreq (coloured, labelled).
 data = EEG.data;
 if ndims(data) == 3, data = reshape(data, size(data,1), []); end
 if isempty(chans), chans = 1:size(data,1); end
@@ -625,7 +584,6 @@ try, print(fig, pngPath, '-dpng', '-r150'); catch e, warning('PNG save failed: %
 close(fig);
 end
 
-
 function plot_and_save_psd(psdF, psdP, labels, foi, linefreq, pngPath, figPath)
 fig = figure('Color', 'w', 'Position', [100 100 950 580], 'Visible', 'off'); hold on;
 cols = lines(numel(psdF)); h = gobjects(1, numel(psdF));
@@ -648,35 +606,6 @@ title(stem, 'Interpreter', 'none');
 try, print(fig, pngPath, '-dpng', '-r150'); catch e, warning('PNG save failed: %s', e.message); end
 try, savefig(fig, figPath);              catch e, warning('FIG save failed: %s', e.message); end
 close(fig);
-end
-
-
-function [pxx, f] = local_welch(x, fs, winSec, overlapFrac)
-% Minimal one-sided Welch PSD (Hann window), no toolbox required.
-% Guards against segments too short to form a window (e.g. heavy ASR rejection).
-x = double(x(:)');
-if numel(x) < 16                       % too short for a meaningful PSD
-    f = [0 fs/2]; pxx = [eps eps]; return;
-end
-win = max(8, round(winSec * fs));
-if win > numel(x)
-    win = 2^floor(log2(numel(x)));     % largest power-of-2 window that fits
-    win = max(win, 8);
-end
-w    = 0.5 - 0.5*cos(2*pi*(0:win-1)/max(1,(win-1)));
-U    = sum(w.^2);
-step = max(1, round(win * (1 - overlapFrac)));
-starts = 1:step:(numel(x) - win + 1);
-if isempty(starts), starts = 1; end
-nfft  = win; nbins = floor(nfft/2) + 1; acc = zeros(1, nbins);
-for s = starts
-    seg = x(s:s+win-1); seg = seg - mean(seg); seg = seg .* w;
-    X = fft(seg, nfft); P = (abs(X(1:nbins)).^2) / (fs * U);
-    if nbins > 2, P(2:end-1) = 2*P(2:end-1); end
-    acc = acc + P;
-end
-pxx = acc / numel(starts);
-f   = (0:nbins-1) * (fs / nfft);
 end
 
 

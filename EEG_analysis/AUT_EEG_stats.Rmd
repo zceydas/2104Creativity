@@ -5,11 +5,12 @@ output:
     toc: true
     toc_float: true
 params:
-  features_dir: "/Users/zsayali1/Documents/2104_Creativity/analysis/aut_features"   # AUT_eeg_features.m + fit_aperiodic.py
-  qc_file: "/Users/zsayali1/Documents/2104_Creativity/qc/QC_summary_AUT_all.csv"
-  behav_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv"
-  coded_file: "/Users/zsayali1/Documents/2104_Creativity/Data/Raw/aut_all_items_coded.csv"
-  out_dir: "aut_eeg_stats_outputs"
+  # paths relative to this file (see README: data layout)
+  features_dir: "../../analysis/aut_features"     # AUT_eeg_features.m + fit_aperiodic.py output
+  qc_file: "../../qc/QC_summary_AUT_all.csv"      # QC_summary.csv of the AUT preprocessing run
+  behav_file: "../../Data/Raw/EBRWMC_Updated.csv"
+  coded_file: "../../Data/Raw/aut_all_items_coded.csv"
+  out_dir: "../../analysis/aut_eeg_stats"
   aut_exclude_ids: "16"        # protocol deviation: same AUT item set in both drug sessions
   max_interp_chans: 16         # exclude a session if > 16 of 64 channels interpolated
   max_roi_interp_frac: 0.5     # drop an ROI if > half of its channels interpolated
@@ -51,7 +52,7 @@ Both are treated as primary (uncorrected); all other measures are secondary,
 with BH-FDR. **Primary brain–behaviour tests:** change in posterior alpha vs
 change in fluency, and change in LZc vs change in originality.
 
-**Data-quality rules** (as for the RAT, fixed before the results were seen):
+**Data-quality rules** (as for the RAT):
 session excluded if more than 16 channels were interpolated; an ROI dropped if
 more than half its channels were interpolated; at least 60 s of idea-generation
 data; fixation-relative measures need at least 2 fixation windows.
@@ -251,9 +252,13 @@ bb %>% filter(!primary) %>% arrange(p) %>% head(8) %>% mutate(across(where(is.nu
 Each idea-generation interval precedes a spoken response. Responses are linked
 to the coded AUT answers by their order within the item, which is only reliable
 where the number of voice-key responses equals the number of coded answers for
-that item. The exploratory question: does EEG before an idea predict whether the
-idea opens a new category (a *switch*, the flexibility pathway) rather than
-staying in the previous category (persistence)?
+that item, so only those items are used. Exploratory questions: (a) does
+psilocybin change how often a response moves to a new category (a *switch*)
+rather than staying in the previous one; (b) does the pause or the EEG before a
+response predict a switch? Logistic mixed models with a random intercept per
+participant and time on task as a covariate; predictors are z-scored across
+ideas. Each predictor is tested in its own model with Dose (odds ratio per SD),
+and its interaction with Dose in a follow-up model.
 
 ```{r idea-level}
 coded <- read.csv(params$coded_file) %>%
@@ -275,12 +280,26 @@ idea <- iv %>% inner_join(ok_items %>% select(Subject, Session, item), by = c("s
   mutate(Dose = droplevels(Dose), z_alpha = as.numeric(scale(alpha_rel_fix_dB_POST)),
          z_lzc = as.numeric(scale(lzc_ALL)), z_theta = as.numeric(scale(theta_rel_fix_dB_FM)),
          z_gap = as.numeric(scale(log(gap_s))), z_time = as.numeric(scale(t_on_task_s)))
-cat("Ideas:", nrow(idea), "from", n_distinct(idea$Participant.ID), "participants; switch rate", round(mean(idea$switch), 2), "\n")
+cat("Ideas:", nrow(idea), "from", n_distinct(idea$Participant.ID), "participants\n")
+idea %>% group_by(Dose) %>% summarise(ideas = n(), switch_pct = 100 * mean(switch))
 write.csv(idea, file.path(params$out_dir, "aut_idea_level.csv"), row.names = FALSE)
+
 gc <- glmerControl(optimizer = "bobyqa")
-for (v in c("z_alpha", "z_lzc", "z_theta", "z_gap")) {
-  m <- glmer(as.formula(paste("switch ~", v, "* Dose + z_time + (1 | Participant.ID)")), data = idea,
-             family = binomial, control = gc)
-  cat("\n=====", v, "=====\n"); print(round(coef(summary(m)), 3))
+or_row <- function(m, term, model) {
+  s <- coef(summary(m)); ci <- confint(m, parm = term, method = "Wald")
+  data.frame(model = model, term = term, n = nobs(m), OR = exp(s[term, 1]),
+             lo = exp(ci[1]), hi = exp(ci[2]), p = s[term, 4])
 }
+fit_sw <- function(rhs) glmer(as.formula(paste("switch ~", rhs, "+ (1 | Participant.ID)")),
+                              data = idea, family = binomial, control = gc)
+preds <- c(pause = "z_gap", posterior_alpha = "z_alpha", FM_theta = "z_theta", LZc = "z_lzc")
+sw <- bind_rows(
+  or_row(fit_sw("Dose + z_time"), "DosePsilocybin", "Dose"),
+  bind_rows(lapply(names(preds), function(k)
+    or_row(fit_sw(paste(preds[[k]], "+ Dose + z_time")), preds[[k]], paste(k, "+ Dose")))),
+  bind_rows(lapply(names(preds), function(k)
+    or_row(fit_sw(paste(preds[[k]], "* Dose + z_time")), paste0(preds[[k]], ":DosePsilocybin"),
+           paste(k, "x Dose")))))
+write.csv(sw, file.path(params$out_dir, "aut_idea_switch_models.csv"), row.names = FALSE)
+sw %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
 ```

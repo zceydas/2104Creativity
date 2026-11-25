@@ -7,10 +7,10 @@ EEG session folder (ses-0/1/2), task session number (1/2/3) and dose.
 Columns written by RATtask.m: TrialNo (presentation order, 1-30 = the EEG
 test_trial), Example1-3, Solution, ReadTime, RT (s from prompt to keypress, or to
 the 30-s deadline), Recordtime (0 = no response / timeout), TaskType, Insight
-(1-6). Any extra columns added later (e.g. accuracy scoring) are kept as is.
+(1-6). Any further columns (e.g. accuracy scoring) are kept as is.
 
 Usage:
-  python3 collect_rat_trials.py /data2/2104/source_data /data2/2104/AnalysisScripts/Allocations.xlsx RAT_trials.csv
+  python3 collect_rat_trials.py <source_data folder> <Allocations.xlsx> RAT_trials.csv
 Outputs:
   RAT_trials.csv              one row per trial
   RAT_trials_files.csv        one row per file found (for checking duplicates)

@@ -1,9 +1,10 @@
 % =====================================================================
-% check_aut_events.m -- feasibility check for the AUT EEG (no preprocessing)
+% check_aut_events.m
 % ---------------------------------------------------------------------
-% Reads only the event markers of every AUT recording and the task's
-% AUTTestResults files, and reports how much silent idea-generation time
-% there is per session.
+% Event-marker check for the AUT recordings (no preprocessing): timing of the
+% voice key and the amount of silent idea-generation time per session. Its
+% results set the AUT window rules in EEG_preprocessing.m and
+% utils/aut_item_windows.m.
 %
 % AUT task (github.com/zceydas/AUT, AUTTrialstructure.m):
 %   100 fixation (4-5 s) -> 101 -> object word on screen 3.2 s -> green "+"
@@ -12,23 +13,25 @@
 %   and 102 again ... until 180 s of non-recording time per item.
 %   1 practice item (Pen), then 3 test items.
 %   ListenToSilence.m stops the recording when the last 500 audio samples
-%   (~11 ms) contain any value below 0.1, checked every 1 s. A waveform crosses
-%   zero constantly, so recordings probably stop after about 1 s even while
-%   the participant is still talking; continued speech then re-triggers 103
-%   within a fraction of a second. This script tests that: short 102 -> 103
-%   gaps are speech continuations, not silent thinking.
+%   (~11 ms) contain any value below 0.1, checked every 1 s. Because a speech
+%   waveform crosses zero constantly, recordings stop after ~1 s even while the
+%   participant is still talking, and continued speech re-triggers 103 within
+%   a fraction of a second. Short 102 -> 103 gaps are therefore speech
+%   continuations, not silent thinking.
 %
 % Silent thinking windows (per 102 -> 103 gap, and the last 102 -> end of item):
 %   gap >= MERGE_S, then [102 + SKIP_AFTER_S, 103 - PRE_SPEECH_S], kept if >= MIN_WIN_S
 %
 % Outputs (in pwd): aut_event_check_items.csv (one row per test item),
 % aut_event_check_gaps.csv (every 102 -> 103 gap), and a printed summary.
-% Run on the server:  matlab -nodisplay -batch "check_aut_events"
+% Usage (paths from eeg_config.m):  matlab -nodisplay -batch "check_aut_events"
 % =====================================================================
 clearvars;
-eeglab_path = '/usr/local/MATLAB/R2024b/toolbox/eeglab/eeglab2024.2';
-addpath(eeglab_path); eeglab nogui;
-DIR = '/data2/2104/source_data';
+scriptDir = fileparts(mfilename('fullpath'));
+addpath(scriptDir);
+cfg = eeg_config({'data_root', 'eeglab_path'});
+addpath(cfg.eeglab_path); eeglab nogui;
+DIR = cfg.data_root;
 
 C = struct('FIX', 100, 'WORD', 101, 'IDEA', 102, 'SPEAK', 103);
 MERGE_S      = 1.0;   % 102 -> 103 gaps shorter than this = speech continuation
@@ -48,7 +51,7 @@ for s = 1:numel(subs)
     bdfs = bdfs(~startsWith({bdfs.name}, {'.', 'EMPTY'}));
     for f = 1:numel(bdfs)
       try
-        EEG = pop_biosig(fullfile(eegDir, bdfs(f).name), 'channels', 1);   % events only matter
+        EEG = pop_biosig(fullfile(eegDir, bdfs(f).name), 'channels', 1);   % only the events are needed
       catch err
         fprintf('  could not read %s: %s\n', bdfs(f).name, err.message); continue
       end

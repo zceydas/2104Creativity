@@ -8,15 +8,18 @@
 %
 % RATtask.m columns: TrialNo (presentation order 1-30 = EEG test_trial),
 % Example1-3, Solution, ReadTime, RT (s from prompt to keypress or deadline),
-% Recordtime (0 = no response), TaskType, Insight (1-6). Extra columns added
-% later (e.g. accuracy scoring) are kept.
+% Recordtime (0 = no response), TaskType, Insight (1-6). Any further columns
+% (e.g. accuracy scoring) are kept.
 %
-% Outputs (in OUT_DIR): RAT_trials.csv (one row per trial) and
+% Outputs (in the current folder): RAT_trials.csv (one row per trial) and
 % RAT_trials_files.csv (one row per file, for checking duplicates).
+% Paths: EEG_analysis/eeg_config.m (data_root, alloc_xlsx).
 % =====================================================================
 clearvars;
-ROOT       = '/data2/2104/source_data';
-ALLOC_XLSX = '/data2/2104/AnalysisScripts/Allocations.xlsx';
+addpath(fullfile(fileparts(mfilename('fullpath')), '..', 'EEG_analysis'));
+cfg = eeg_config({'data_root', 'alloc_xlsx'});
+ROOT       = cfg.data_root;
+ALLOC_XLSX = cfg.alloc_xlsx;
 OUT_DIR    = pwd;
 
 files = dir(fullfile(ROOT, 'sub-*', 'ses-*', 'RATtask_ID_*_Data Folder', 'TestResults*.xlsx'));
