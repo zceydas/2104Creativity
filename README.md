@@ -27,11 +27,10 @@ BehavioralDataAnalysis/
   RAT_trial_analysis.R         trial-level RAT behaviour (R)
   collect_rat_trials.py / .m   stack the RAT TestResults files from the data folders
   build_rat_scored.py          trial table from the hand-scored RAT files
-  correct_rat_table.py         RAT session scores recomputed from the trial table
+  correct_session_table.py     session table corrected from the trial-level data (logged)
   classify_aut_all_items.py    AUT response -> category coding (OpenAI model)
   FlexibilityCalculator.m      AUT flexibility from the coded responses
   PROTOCOL_DEVIATIONS.md       deviations and data-file issues, and their handling
-  legacy/                      earlier exploratory notebooks (change-score models)
 EEG_analysis/
   eeg_config.m                 paths (environment variables or eeg_config_local.m)
   EEG_preprocessing.m          BDF -> cleaned EEGLAB sets (EEG_TASK=RAT or AUT)
@@ -43,7 +42,6 @@ EEG_analysis/
   EEG_stats.Rmd                RAT EEG statistics and brain-behaviour tests (R)
   AUT_EEG_stats.Rmd            AUT EEG statistics, muscle check, idea-level analysis (R)
   utils/                       event parsing, analysis windows, Welch spectra, LZc
-  legacy/                      earlier versions of the RAT EEG scripts
 figures/
   make_figures.py              Results figures 1-7
 ```
@@ -82,9 +80,10 @@ environment variables listed there, or copy `eeg_config_local_template.m` to
 **Behaviour**
 
 1. RAT trial table: `build_rat_scored.py <folder with scored TestResults files> EBRWMC_Updated.csv RAT_trials_scored.csv`,
-   then `correct_rat_table.py EBRWMC_Updated.csv RAT_trials_scored.csv`
-   (recomputes the RAT session scores; the original table is kept as a backup
-   and every change is logged).
+   then `correct_session_table.py EBRWMC_Updated.csv RAT_trials_scored.csv aut_all_items_coded.csv`
+   (recomputes the RAT session scores from the trial table and fills missing
+   AUT fluency from the transcribed responses; the original table is kept as a
+   backup and every change is logged).
 2. AUT scoring: originality with the Ocsai model (external); flexibility with
    `classify_aut_all_items.py` (category per response) and
    `FlexibilityCalculator.m` (distinct categories per item, averaged over the
