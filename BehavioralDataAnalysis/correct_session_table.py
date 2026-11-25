@@ -12,8 +12,10 @@ mean on answered (transcribed) incorrect trials; RAT_N/A_Insight = mean on
 trials without a transcribed answer. A mean over no trials keeps the table's
 convention (0). Sessions without scored trial data are left unchanged.
 
-AUT fluency (optional third file): where the table has no fluency score (999),
-fluency = the number of transcribed responses of that session.
+AUT fluency (optional third file): fluency = the number of transcribed
+responses of the session. This reproduces the table in 83 sessions; it fills
+two sessions without a score (999) and corrects four sessions with a lower
+count (see PROTOCOL_DEVIATIONS.md).
 """
 import sys, os, shutil
 import numpy as np, pandas as pd
@@ -53,12 +55,13 @@ for i, r in s.iterrows():
         if not same:
             set_cell(i, col, int(val) if col == "RAT_Accuracy" else round(val, 4), "RAT trial files")
 
-# ---- AUT fluency where missing
+# ---- AUT fluency
 if aut_file:
     n_resp = pd.read_csv(aut_file).groupby(["Subject", "Session"]).size()
     for i, r in s.iterrows():
-        if r["AUT_Fluency"] == 999 and (r[key], r["Session"]) in n_resp.index:
-            set_cell(i, "AUT_Fluency", int(n_resp[(r[key], r["Session"])]), "AUT transcribed responses")
+        k = (r[key], r["Session"])
+        if k in n_resp.index and r["AUT_Fluency"] != n_resp[k]:
+            set_cell(i, "AUT_Fluency", int(n_resp[k]), "AUT transcribed responses")
 
 out.to_csv(table, index=False)
 L = pd.DataFrame(log)
