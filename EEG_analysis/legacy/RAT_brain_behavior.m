@@ -34,9 +34,9 @@
 clearvars;
 
 % ---- paths (local Mac layout) ----
-ANALYSIS_DIR = '/Users/zsayali1/Documents/2104_Creativity/analysis';
+ANALYSIS_DIR = 'analysis';
 EEG_LONG   = fullfile(ANALYSIS_DIR, 'bandpower_long.csv');
-BEHAV_CSV  = '/Users/zsayali1/Documents/2104_Creativity/Data/Raw/EBRWMC_Updated.csv';
+BEHAV_CSV  = 'Data/Raw/EBRWMC_Updated.csv';
 OUT_DIR    = fullfile(ANALYSIS_DIR, 'brain_behavior');
 if ~exist(OUT_DIR,'dir'), mkdir(OUT_DIR); end
 

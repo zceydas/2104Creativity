@@ -2,7 +2,7 @@
 % position after innerjoin (which sorts by key), so rows can be misaligned
 % unless AUTRAT.csv is already sorted by ParticipantID.
 
-T = readtable('/Users/zsayali1/Documents/2104_Creativity/AUTRAT.csv');
+T = readtable('AUTRAT.csv');
 
 Baseline=T(strcmp(T.Dose,'Baseline'),:)
 Placebo=T(strcmp(T.Dose,'Placebo'),:)
@@ -46,4 +46,4 @@ CombinedResults = [resultsPlacebo; resultsPsilo]
 % Replace values only in specific columns, e.g., columns 2 to 4
 CombinedResults{:, 4:end}(CombinedResults{:, 4:end} > 900) = 999;
 
-writetable(CombinedResults, '/Users/zsayali1/Documents/2104_Creativity/AUTRATDiff.csv', 'Delimiter', ',');
+writetable(CombinedResults, 'AUTRATDiff.csv', 'Delimiter', ',');

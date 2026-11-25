@@ -13,7 +13,7 @@ This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute
 Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Cmd+Shift+Enter*. 
 
 ```{r}
-df <- read.csv("/Users/zsayali1/Documents/2104_Creativity/EBRWMC_Updated.csv")
+df <- read.csv("EBRWMC_Updated.csv")
 df[df == 999] <- NA
 df$Dose <- factor(df$Dose)
 df$Dose <- relevel(df$Dose, ref = "Baseline")

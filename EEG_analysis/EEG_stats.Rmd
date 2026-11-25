@@ -239,7 +239,8 @@ fit_feature <- function(d) {
 }
 run_all <- function(feat, label) {
   feat %>% group_by(feature) %>% group_modify(~ fit_feature(.x)) %>% ungroup() %>%
-    mutate(analysis = label, role = ifelse(feature == primary_feature, "primary", "secondary")) %>%
+    mutate(analysis = label, role = ifelse(feature == primary_feature, "primary", "secondary"),
+           lo = estimate - qt(.975, df) * se, hi = estimate + qt(.975, df) * se) %>%
     group_by(role) %>% mutate(p_fdr = ifelse(role == "secondary", p.adjust(p, "BH"), p)) %>%
     ungroup() %>% arrange(role, p)
 }

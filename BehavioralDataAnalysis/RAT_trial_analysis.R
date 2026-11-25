@@ -16,9 +16,15 @@
 # The by-participant Dose slope is needed: without it, trial-level models treat
 # 30 trials per session as independent evidence about the drug effect and give
 # p-values that are too small (especially for participant-level moderators).
-# Primary = Dose main effect. Secondary: random-intercept-only fit; baseline covariate;
+# Main term = Dose. Checks: random-intercept-only fit; baseline covariate;
 # Dose x WMC and Dose x EBR, each in its own model (and jointly);
-# leave-one-participant-out; insight ~ Dose x correctness; insight ~ Dose x RT.
+# leave-one-participant-out; insight ~ Dose x correctness; insight ~ Dose x RT;
+# ordinal insight model; insight cut-off >= 5. All trial-level analyses are
+# exploratory. Confidence intervals are Wald 95% intervals.
+#
+# Outputs (out_dir): RAT_trial_results.txt (printed log), RAT_trial_descriptives.csv
+# (session proportions, mean +- SD by condition), RAT_trial_session_means.csv,
+# RAT_trial_models.csv, RAT_trial_LOO.csv, RAT_trials_clean.csv
 # =====================================================================
 suppressMessages({library(dplyr); library(lme4); library(lmerTest); library(ordinal)})
 a <- commandArgs(TRUE)
@@ -68,6 +74,14 @@ pp <- d %>% group_by(ID, Session, Dose) %>% summarise(answered = mean(Answered),
         insight = mean(Insight[Answered == 1]), insight_sol = mean(Insight[Correct == 1] >= INSIGHT_CUT),
         .groups = "drop")
 write.csv(pp, file.path(out_dir, "RAT_trial_session_means.csv"), row.names = FALSE)
+# mean +- SD over sessions (participants) per condition
+pd <- pp %>% group_by(Dose) %>%
+  summarise(sessions = n(), across(c(answered, correct, precision, rt),
+                                   list(mean = ~ mean(.x, na.rm = TRUE), sd = ~ sd(.x, na.rm = TRUE))),
+            .groups = "drop")
+cat("
+Session proportions, mean and SD over sessions:\n"); print(as.data.frame(pd), digits = 3)
+write.csv(pd, file.path(out_dir, "RAT_trial_descriptives.csv"), row.names = FALSE)
 
 # Session-level check (one value per session; no trial-level assumptions)
 ps <- pp %>% filter(Dose != "Baseline") %>% mutate(Dose = factor(Dose, levels = c("Placebo", "Psilocybin")))
@@ -104,7 +118,9 @@ specs <- list(   # kind, response, data, baseline covariate
   insight_sol = list("glmer", "insight_sol", dc, "insight_sol_BL"))
 row <- function(m, term, outcome, model) {
   cf <- coef(summary(m)); p <- grep("^Pr", colnames(cf))
-  data.frame(outcome, model, term, estimate = cf[term, 1], se = cf[term, 2], p = cf[term, p],
+  data.frame(outcome, model, term, estimate = cf[term, 1], se = cf[term, 2],
+             lo = cf[term, 1] - qnorm(0.975) * cf[term, 2], hi = cf[term, 1] + qnorm(0.975) * cf[term, 2],
+             stat = cf[term, grep("value$", colnames(cf))], p = cf[term, p],
              n_obs = nobs(m), n_id = ngrps(m)[["ID"]])
 }
 res <- list(); loo <- list()
@@ -127,9 +143,11 @@ for (o in names(specs)) {
   mm <- fit(sp[[1]], update(f0, . ~ . + Dose * (EBR_win + WMC_win)), sp[[3]])
   for (t in c("DosePsilocybin:EBR_win", "DosePsilocybin:WMC_win"))
     res[[length(res) + 1]] <- row(mm, t, o, "moderators (joint)")
-  est <- sapply(levels(droplevels(sp[[3]]$ID)), function(i)
-    fixef(fit(sp[[1]], f0, filter(sp[[3]], ID != i)))[["DosePsilocybin"]])
-  loo[[o]] <- data.frame(outcome = o, dropped = names(est), estimate = est)
+  loo[[o]] <- bind_rows(lapply(levels(droplevels(sp[[3]]$ID)), function(i) {
+    cf <- coef(summary(fit(sp[[1]], f0, filter(sp[[3]], ID != i))))
+    data.frame(outcome = o, term = "DosePsilocybin", dropped = i, estimate = cf["DosePsilocybin", 1],
+               p = cf["DosePsilocybin", grep("^Pr", colnames(cf))])
+  }))
 }
 
 # Insight by answer type: are correct answers rated more insightful than errors,
@@ -146,19 +164,33 @@ for (t in c("zlogRT", "DosePsilocybin:zlogRT")) res[[length(res) + 1]] <- row(m_
 m_o <- clmm(ordered(Insight) ~ Dose + Period + ItemSet + (1 + Dose|ID) + (1|Item), data = da)
 co <- coef(summary(m_o))["DosePsilocybin", ]
 res[[length(res) + 1]] <- data.frame(outcome = "insight", model = "ordinal (clmm)", term = "DosePsilocybin",
-  estimate = co[1], se = co[2], p = co[4], n_obs = nrow(da), n_id = n_distinct(da$ID))
+  estimate = co[1], se = co[2], lo = co[1] - qnorm(0.975) * co[2], hi = co[1] + qnorm(0.975) * co[2],
+  stat = co[3], p = co[4], n_obs = nrow(da), n_id = n_distinct(da$ID))
 m_s <- glmer(I(Insight >= 5) ~ Dose + Period + ItemSet + (1 + Dose|ID) + (1|Item), data = dc, family = binomial, control = gc)
 res[[length(res) + 1]] <- row(m_s, "DosePsilocybin", "insight_sol", "cut-off >= 5")
 
+# Leave-one-participant-out for the moderator effects reported in the paper
+for (x in list(c("insight", "WMC_win"), c("correct", "EBR_win"))) {
+  sp <- specs[[x[1]]]; tm <- paste0("DosePsilocybin:", x[2])
+  f <- update(base, as.formula(paste(sp[[2]], "~ . + Dose *", x[2])))
+  dat <- filter(sp[[3]], !is.na(.data[[x[2]]]))
+  r <- bind_rows(lapply(levels(droplevels(dat$ID)), function(i) {
+    cf <- coef(summary(fit(sp[[1]], f, filter(dat, ID != i))))
+    data.frame(outcome = x[1], term = tm, dropped = i, estimate = cf[tm, 1], p = cf[tm, grep("^Pr", colnames(cf))])
+  }))
+  loo[[paste(x, collapse = " x ")]] <- r
+}
+
 R <- bind_rows(res); rownames(R) <- NULL
-R$OR_or_diff <- ifelse(R$outcome %in% c("answered", "correct", "precision", "insight_sol") &
-                         !grepl("Dose x|ordinal", R$model), exp(R$estimate), R$estimate)
-cat("\n===== Summary: psilocybin - placebo (binary outcomes: log-odds, OR in last column; logRT: log s; insight: rating points) =====\n")
+# odds ratios (binary outcomes) and ratios (log RT): exponentiated estimate and CI
+R <- R %>% mutate(exp_estimate = exp(estimate), exp_lo = exp(lo), exp_hi = exp(hi))
+cat("\n===== Summary (binary outcomes: log-odds, exp_* = odds ratio; logRT: log s, exp_* = ratio; insight: rating points) =====\n")
 print(R, digits = 3)
-L <- bind_rows(loo)
-cat("\nLeave-one-participant-out range of the Dose estimate:\n")
-print(as.data.frame(L %>% group_by(outcome) %>% summarise(min = min(estimate), max = max(estimate),
-      same_sign = length(unique(sign(estimate))) == 1)), digits = 3)
+L <- bind_rows(loo) %>% mutate(term = coalesce(term, "DosePsilocybin"))
+cat("\nLeave-one-participant-out range:\n")
+print(as.data.frame(L %>% group_by(outcome, term) %>% summarise(min = min(estimate), max = max(estimate),
+      same_sign = length(unique(sign(estimate))) == 1, p_max = max(p, na.rm = TRUE),
+      most_influential = dropped[which.max(coalesce(p, -1))], .groups = "drop")), digits = 3)
 write.csv(R, file.path(out_dir, "RAT_trial_models.csv"), row.names = FALSE)
 write.csv(L, file.path(out_dir, "RAT_trial_LOO.csv"), row.names = FALSE)
 # Trial table for joining to eeg_trial_features.csv (subject x ses_folder x test_trial)
