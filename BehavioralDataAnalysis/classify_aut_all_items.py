@@ -1,8 +1,20 @@
+"""Category coding of AUT responses for the flexibility score.
+
+Each response is assigned to exactly one category from a fixed list per item
+(ITEM_TO_CATEGORIES) by an OpenAI model (structured JSON output, batches of
+BATCH_SIZE). Flexibility is then the number of distinct categories per item
+(FlexibilityCalculator.m). All nine test items have predefined categories, so
+the category-discovery fallback is not used for these data.
+
+Input : aut_all_items.csv (columns: Subject, Session, Dose, item, response)
+Output: aut_all_items_coded.csv (adds `category`) and
+        aut_item_categories_used.json (the category sets used)
+Needs : pandas, openai; the API key in the environment variable OPENAI_API_KEY.
+"""
 import os, json, time
 import pandas as pd
 from openai import OpenAI
 
-# ------------- SETTINGS -------------
 IN_PATH = "aut_all_items.csv"
 OUT_PATH = "aut_all_items_coded.csv"
 MODEL = "gpt-4o-mini"
@@ -10,8 +22,7 @@ BATCH_SIZE = 25
 TEMPERATURE = 0.2
 MAX_RETRIES = 6
 
-# OPTION A (recommended): provide category sets per item (most reproducible)
-# Add/modify items here. Categories must be the labels you want returned.
+# Allowed categories per item
 ITEM_TO_CATEGORIES = {
 
     "brick": [
@@ -219,8 +230,7 @@ ITEM_TO_CATEGORIES = {
     ]
 }
 
-# OPTION B: if an item isn't in ITEM_TO_CATEGORIES, the model will propose categories
-# (You can turn this OFF by setting ALLOW_CATEGORY_DISCOVERY=False)
+# Items without a predefined list: the model proposes 15-20 categories first
 ALLOW_CATEGORY_DISCOVERY = True
 DISCOVERY_TARGET_MIN = 15
 DISCOVERY_TARGET_MAX = 20
@@ -296,9 +306,9 @@ def discover_categories(client: OpenAI, item: str, example_responses: list[str])
             seen.add(c2)
             cats.append(c2)
 
-    # Hard enforce 15–20
+    # keep 15-20 categories
     if len(cats) < DISCOVERY_TARGET_MIN:
-        # pad deterministically if model under-produces (rare)
+        # pad if the model returns fewer than the minimum
         cats += [f"Other / Misc {i}" for i in range(DISCOVERY_TARGET_MIN - len(cats))]
     if len(cats) > DISCOVERY_TARGET_MAX:
         cats = cats[:DISCOVERY_TARGET_MAX]
@@ -357,16 +367,14 @@ def batch_classify(client: OpenAI, item: str, categories: list[str], batch: list
 
 def main():
     if not os.environ.get("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY is not set. In Terminal: export OPENAI_API_KEY='sk-...'")
+        raise RuntimeError("Set the environment variable OPENAI_API_KEY.")
 
     client = OpenAI()
 
     df = pd.read_csv(IN_PATH)
-
-    df["item"] = df["item"].str.strip().str.lower()
-
     if "item" not in df.columns or "response" not in df.columns:
         raise ValueError("CSV must have columns: item, response")
+    df["item"] = df["item"].str.strip().str.lower()
 
     df = df.reset_index(drop=True)
     df["__id"] = df.index.astype(int)
@@ -404,7 +412,7 @@ def main():
     out.to_csv(OUT_PATH, index=False)
     print("Saved:", OUT_PATH)
 
-    # Optional: save discovered categories for auditability
+    # category sets used, for the record
     with open("aut_item_categories_used.json", "w") as f:
         json.dump(item_categories, f, indent=2)
     print("Saved category sets:", "aut_item_categories_used.json")

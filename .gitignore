@@ -1,0 +1,20 @@
+# local paths (see EEG_analysis/eeg_config_local_template.m)
+EEG_analysis/eeg_config_local.m
+
+# data and outputs are not part of the repository
+*.csv
+*.xlsx
+*.bdf
+*.set
+*.fdt
+*.mat
+*_files/
+*_cache/
+
+# R / Python / editor files
+.Rhistory
+.RData
+.Rproj.user/
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store

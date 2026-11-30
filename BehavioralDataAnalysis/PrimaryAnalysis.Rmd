@@ -1,0 +1,423 @@
+---
+title: "2104 Creativity: session-level behavioural analysis"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+params:
+  # paths relative to this file (see README: data layout)
+  data_file: "../../Data/Raw/EBRWMC_Updated.csv"          # one row per participant x session
+  aut_items_file: "../../Data/Raw/aut_all_items_coded.csv" # coded AUT responses (gives the item set per session)
+  out_dir: "../../analysis/behavioral_primary"
+  aut_exclude_ids: "16"         # protocol deviation: same AUT item set in both drug sessions
+  winsor_z: 3                   # moderators winsorized at +-3 SD
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(ggplot2)
+  library(lme4); library(lmerTest); library(emmeans)
+})
+dir.create(params$out_dir, showWarnings = FALSE, recursive = TRUE)
+out <- function(x) file.path(params$out_dir, x)
+fmt <- function(d) d %>% mutate(across(where(is.double), ~ signif(.x, 3)))
+```
+
+# Analysis plan
+
+Design: baseline is always session 1; placebo and psilocybin (10 mg/70 kg)
+are counterbalanced over sessions 2 and 3.
+
+* **Drug effect:** psilocybin vs placebo in linear mixed models of the two
+  drug sessions, `y ~ Dose + y_baseline + Period (+ ItemSet) + (1 | Participant)`,
+  in all participants. Baseline always comes first and carries practice
+  effects, so it enters as a covariate (the participant's baseline score), not
+  as a comparison condition. `Period` (session 2 vs 3) absorbs order effects;
+  AUT models include the item set given in that session.
+* **Outcome scaling:** each outcome is expressed in baseline-session SD units.
+* **Moderators:** baseline working memory capacity (WMC) and baseline eye blink
+  rate (EBR), z-scored and winsorized at ±`winsor_z` SD. Each is tested in a
+  model of its own, `y ~ Dose * M + y_baseline + Period (+ ItemSet) + (1 | Participant)`,
+  with all participants who have valid data for that moderator. Raw and
+  rank-based inverse-normal moderators and leave-one-participant-out fits
+  check robustness. A model with both moderators is a sensitivity analysis.
+* **Outcomes:** RAT accuracy and AUT originality are primary. The other five
+  (fluency, flexibility, insight for accurate, inaccurate and unanswered RAT
+  trials) are secondary, with Benjamini–Hochberg FDR within each term.
+* **Exploratory:** sequence (carry-over), fluency-adjusted AUT measures,
+  inverted-U moderation, Dose × baseline, insight by answer type.
+* **Protocol deviation:** AUT drug-session data are removed for participant 16
+  (same item set in both drug sessions); their baseline AUT and all RAT data
+  are kept.
+
+# 1. Load data
+
+```{r load}
+raw <- read.csv(params$data_file, check.names = TRUE)
+raw[raw == 999] <- NA                                    # 999 = missing
+# EBR of 0: the participant kept their eyes closed, so no valid blink rate
+raw$EBR[!is.na(raw$EBR) & raw$EBR == 0] <- NA
+
+dose_map <- c("Baseline" = "Baseline", "Placebo" = "Placebo", "10mg/70kg" = "Psilocybin")
+stopifnot(all(raw$Dose %in% names(dose_map)))
+df <- raw %>%
+  mutate(Participant.ID = factor(Participant.ID),
+         Dose = factor(dose_map[as.character(Dose)], levels = c("Baseline", "Placebo", "Psilocybin")),
+         Session = as.integer(Session))
+
+moderators <- c("EBR", "WMC")
+outcomes <- setdiff(names(df), c("Participant.ID", "Dose", "Session", moderators))
+primary   <- c("RAT_Accuracy", "AUT_Originality")
+secondary <- setdiff(outcomes, primary)
+stopifnot(all(primary %in% outcomes), length(secondary) == 5)
+
+# Insight ratings are means over trials of one answer type (scale 1-6); 0 means
+# the session had no trial of that type, so the mean is undefined.
+insight_vars <- grep("_Insight$", outcomes, value = TRUE)
+df[insight_vars] <- lapply(df[insight_vars], function(x) replace(x, x == 0, NA))
+
+aut_excl <- trimws(strsplit(params$aut_exclude_ids, ",")[[1]])
+aut_vars <- grep("^AUT_", outcomes, value = TRUE)
+df[df$Participant.ID %in% aut_excl & df$Dose != "Baseline", aut_vars] <- NA
+
+# design check: one row per participant x condition, baseline in session 1
+stopifnot(nrow(df %>% count(Participant.ID, Dose) %>% filter(n != 1)) == 0,
+          all(df$Session[df$Dose == "Baseline"] == 1))
+with(df, table(Dose, Session))
+```
+
+# 2. Descriptives
+
+```{r descriptives}
+# Table 1: mean +- SD per condition (raw units)
+desc <- df %>% pivot_longer(all_of(outcomes), names_to = "outcome") %>%
+  group_by(outcome, Dose) %>%
+  summarise(n = sum(!is.na(value)), mean = mean(value, na.rm = TRUE), sd = sd(value, na.rm = TRUE),
+            .groups = "drop")
+write.csv(desc, out("descriptives_by_condition.csv"), row.names = FALSE)
+desc %>% mutate(cell = sprintf("%.2f ± %.2f (n = %d)", mean, sd, n)) %>%
+  select(outcome, Dose, cell) %>% pivot_wider(names_from = Dose, values_from = cell)
+
+# Baseline moderators
+winsorize_z <- function(x, k) {
+  z <- (x - mean(x, na.rm = TRUE)) / sd(x, na.rm = TRUE)
+  pmax(pmin(z, k), -k)
+}
+rank_normal <- function(x) {
+  r <- rank(x, na.last = "keep", ties.method = "average")
+  qnorm((r - 0.5) / sum(!is.na(x)))
+}
+mods <- df %>% filter(Dose == "Baseline") %>%
+  select(Participant.ID, all_of(moderators)) %>%
+  mutate(across(all_of(moderators),
+                list(raw = ~ as.numeric(scale(.x)), win = ~ winsorize_z(.x, params$winsor_z),
+                     rank = ~ rank_normal(.x)),
+                .names = "{.col}_{.fn}"))
+mods %>% pivot_longer(all_of(moderators)) %>% group_by(name) %>%
+  summarise(n = sum(!is.na(value)), mean = mean(value, na.rm = TRUE), sd = sd(value, na.rm = TRUE),
+            min = min(value, na.rm = TRUE), max = max(value, na.rm = TRUE))
+cor.test(mods$EBR, mods$WMC, method = "spearman", exact = FALSE)
+# participants affected by winsorizing
+mods %>% filter(abs(EBR_raw) > params$winsor_z | abs(WMC_raw) > params$winsor_z) %>%
+  select(Participant.ID, EBR, EBR_raw, WMC, WMC_raw)
+```
+
+# 3. Analysis dataset
+
+```{r analysis-data}
+baseline_scores <- df %>% filter(Dose == "Baseline") %>% select(Participant.ID, all_of(outcomes))
+bl_mean <- sapply(baseline_scores[outcomes], mean, na.rm = TRUE)
+bl_sd   <- sapply(baseline_scores[outcomes], sd,   na.rm = TRUE)
+to_bl_units <- function(d) {
+  for (v in outcomes) d[[v]] <- (d[[v]] - bl_mean[[v]]) / bl_sd[[v]]
+  d
+}
+
+item_sets <- read.csv(params$aut_items_file) %>%
+  group_by(Participant.ID = factor(Subject), Session = as.integer(Session)) %>%
+  summarise(ItemSet = paste(sort(unique(tolower(trimws(item)))), collapse = ","), .groups = "drop")
+
+drug <- df %>% filter(Dose != "Baseline") %>% droplevels() %>% to_bl_units() %>%
+  left_join(baseline_scores %>% to_bl_units() %>% rename_with(~ paste0(.x, "_BL"), all_of(outcomes)),
+            by = "Participant.ID") %>%
+  left_join(mods %>% select(Participant.ID, ends_with(c("_raw", "_win", "_rank"))), by = "Participant.ID") %>%
+  left_join(item_sets, by = c("Participant.ID", "Session")) %>%
+  mutate(Period = factor(Session), ItemSet = factor(ItemSet),
+         Sequence = factor(ifelse((Dose == "Psilocybin" & Session == 2) | (Dose == "Placebo" & Session == 3),
+                                  "PsiFirst", "PlaFirst")))
+with(drug, table(Dose, Period))
+with(drug, table(ItemSet, Dose, useNA = "ifany"))
+```
+
+# 4. Practice effects
+
+Placebo vs baseline is a practice (and expectancy) contrast; it is the reason
+baseline is a covariate rather than a comparison condition.
+
+```{r practice}
+practice <- df %>% filter(Dose %in% c("Baseline", "Placebo")) %>% to_bl_units() %>%
+  select(Participant.ID, Dose, all_of(outcomes)) %>%
+  pivot_longer(all_of(outcomes), names_to = "outcome") %>%
+  pivot_wider(names_from = Dose, values_from = value) %>%
+  group_by(outcome) %>%
+  summarise(n = sum(!is.na(Placebo - Baseline)),
+            placebo_minus_baseline_SD = mean(Placebo - Baseline, na.rm = TRUE),
+            p = t.test(Placebo, Baseline, paired = TRUE)$p.value)
+write.csv(practice, out("practice_effects.csv"), row.names = FALSE)
+fmt(practice)
+```
+
+# 5. Model functions
+
+```{r model-fn}
+# y ~ <terms> + y_BL + Period (+ ItemSet for AUT) + (1 | Participant), fitted
+# to the complete cases of the variables in the model
+fit_lmm <- function(outcome, terms, data = drug) {
+  rhs <- c(terms, paste0(outcome, "_BL"), "Period")
+  if (startsWith(outcome, "AUT_")) rhs <- c(rhs, "ItemSet")
+  f <- as.formula(paste(outcome, "~", paste(rhs, collapse = " + "), "+ (1 | Participant.ID)"))
+  dat <- data[complete.cases(data[, all.vars(f)]), ] %>% droplevels()
+  lmer(f, data = dat)
+}
+n_subj <- function(m) n_distinct(model.frame(m)$Participant.ID)
+term_row <- function(m, term) {
+  s <- coef(summary(m))[term, ]
+  ci <- s[["Estimate"]] + c(-1, 1) * qt(0.975, s[["df"]]) * s[["Std. Error"]]
+  data.frame(term = term, estimate = s[["Estimate"]], se = s[["Std. Error"]], lo = ci[1], hi = ci[2],
+             df = s[["df"]], t = s[["t value"]], p = s[["Pr(>|t|)"]], n_subj = n_subj(m))
+}
+# refit without each participant in turn
+loo_fit <- function(outcome, terms, term, data = drug) {
+  ids <- as.character(unique(model.frame(fit_lmm(outcome, terms, data))$Participant.ID))
+  bind_rows(lapply(ids, function(id) {
+    m <- fit_lmm(outcome, terms, filter(data, as.character(Participant.ID) != id))
+    data.frame(outcome = outcome, term = term, dropped = id, estimate = fixef(m)[[term]],
+               p = coef(summary(m))[term, "Pr(>|t|)"])
+  }))
+}
+loo_summary <- function(l) l %>% group_by(outcome, term) %>%
+  summarise(est_min = min(estimate), est_max = max(estimate), p_max = max(p),
+            sign_flip = any(sign(estimate) != sign(median(estimate))),
+            most_influential = dropped[which.max(p)], .groups = "drop")
+fdr_secondary <- function(d) d %>%
+  mutate(p_fdr = ifelse(outcome %in% primary, NA, p.adjust(ifelse(outcome %in% primary, NA, p), "BH")))
+```
+
+# 6. Drug effect (all participants)
+
+```{r drug-effect}
+drug_eff <- bind_rows(lapply(outcomes, function(o) cbind(outcome = o, term_row(fit_lmm(o, "Dose"), "DosePsilocybin")))) %>%
+  fdr_secondary()
+write.csv(drug_eff, out("drug_effect_all_participants.csv"), row.names = FALSE)
+fmt(drug_eff)
+
+# Leave-one-participant-out, primary outcomes
+loo_drug <- bind_rows(lapply(primary, function(o) loo_fit(o, "Dose", "DosePsilocybin")))
+write.csv(loo_drug, out("drug_effect_loo.csv"), row.names = FALSE)
+fmt(loo_summary(loo_drug))
+```
+
+## Exploratory: sequence (carry-over)
+
+In a two-period crossover, a sequence effect would signal carry-over or
+expectancy differences between participants who received psilocybin first
+and those who received placebo first.
+
+```{r sequence}
+seq_eff <- bind_rows(lapply(primary, function(o)
+  cbind(outcome = o, term_row(fit_lmm(o, c("Dose", "Sequence")), "SequencePsiFirst"))))
+write.csv(seq_eff, out("sequence_effect.csv"), row.names = FALSE)
+fmt(seq_eff)
+```
+
+## Exploratory: AUT measures adjusted for same-session fluency
+
+Flexibility and originality both depend on the number of responses; adding
+the session's own fluency as a covariate asks whether psilocybin changes them
+over and above fluency.
+
+```{r fluency-adjusted}
+flu_adj <- bind_rows(lapply(c("AUT_Flexibility", "AUT_Originality"), function(o)
+  cbind(outcome = o, term_row(fit_lmm(o, c("Dose", "AUT_Fluency")), "DosePsilocybin"))))
+write.csv(flu_adj, out("drug_effect_fluency_adjusted.csv"), row.names = FALSE)
+fmt(flu_adj)
+```
+
+# 7. Moderation: each moderator in its own model
+
+```{r moderators}
+mod_term <- function(mod, version = "win") paste0("DosePsilocybin:", mod, "_", version)
+mod_terms <- function(mod, version = "win") paste0("Dose * ", mod, "_", version)
+single <- bind_rows(lapply(outcomes, function(o) bind_rows(lapply(moderators, function(md)
+  bind_rows(lapply(c("win", "raw", "rank"), function(v)
+    cbind(outcome = o, moderator = md, version = v,
+          term_row(fit_lmm(o, mod_terms(md, v)), mod_term(md, v))))))))) %>%
+  group_by(moderator, version) %>% fdr_secondary() %>% ungroup()
+write.csv(single, out("moderators_single_models.csv"), row.names = FALSE)
+fmt(single %>% filter(version == "win") %>% select(-term, -version))
+# raw / rank sensitivity
+single %>% select(outcome, moderator, version, p) %>% fmt() %>%
+  pivot_wider(names_from = version, values_from = p)
+```
+
+```{r moderators-robustness}
+checks <- list(c("RAT_Accuracy", "WMC"), c("RAT_Accuracy", "EBR"), c("AUT_Originality", "EBR"),
+               c("AUT_Originality", "WMC"), c("RAT_Accurate_Insight", "WMC"))
+loo_mod <- bind_rows(lapply(checks, function(x)
+  loo_fit(x[1], mod_terms(x[2]), mod_term(x[2])) %>% mutate(moderator = x[2])))
+write.csv(loo_mod, out("moderators_single_loo.csv"), row.names = FALSE)
+fmt(loo_summary(loo_mod))
+
+# Simple effects: psilocybin - placebo at -1, 0 and +1 SD of the moderator
+slopes <- bind_rows(lapply(checks, function(x) {
+  v <- paste0(x[2], "_win")
+  emmeans(fit_lmm(x[1], mod_terms(x[2])), specs = as.formula(paste("revpairwise ~ Dose |", v)),
+          at = setNames(list(c(-1, 0, 1)), v))$contrasts %>%
+    as.data.frame() %>% rename(moderator_value = all_of(v)) %>% mutate(outcome = x[1], moderator = x[2])
+}))
+write.csv(slopes, out("moderators_simple_effects.csv"), row.names = FALSE)
+fmt(slopes %>% select(outcome, moderator, moderator_value, estimate, SE, df, p.value))
+```
+
+## Exploratory: inverted-U (Dose × EBR²)
+
+```{r inverted-u}
+u_terms <- c("Dose * EBR_win", "Dose:I(EBR_win^2)", "I(EBR_win^2)")
+u_term  <- "DosePsilocybin:I(EBR_win^2)"
+inv_u <- bind_rows(lapply(primary, function(o) cbind(outcome = o, term_row(fit_lmm(o, u_terms), u_term))))
+write.csv(inv_u, out("inverted_u.csv"), row.names = FALSE)
+fmt(inv_u)
+loo_u <- bind_rows(lapply(primary, function(o) loo_fit(o, u_terms, u_term)))
+write.csv(loo_u, out("inverted_u_loo.csv"), row.names = FALSE)
+fmt(loo_summary(loo_u))
+```
+
+## Figures
+
+```{r figures, fig.width = 11, fig.height = 4.5}
+plot_moderation <- function(outcome, moderator) {
+  d <- drug %>%
+    select(Participant.ID, Dose, y = all_of(outcome), x = all_of(paste0(moderator, "_win"))) %>%
+    filter(!is.na(y), !is.na(x)) %>%
+    pivot_wider(names_from = Dose, values_from = y) %>%
+    mutate(effect = Psilocybin - Placebo)
+  ggplot(d, aes(x, effect)) +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+    geom_point(size = 2.5) + geom_smooth(method = "lm", colour = "black") +
+    labs(x = paste0("Baseline ", moderator, " (z, winsorized)"),
+         y = "Psilocybin − placebo (baseline SD)", title = outcome) +
+    theme_classic(base_size = 14)
+}
+for (o in primary) {
+  p <- patchwork::wrap_plots(plot_moderation(o, "EBR"), plot_moderation(o, "WMC"))
+  print(p)
+  ggsave(out(paste0("moderation_", o, ".png")), p, width = 11, height = 4.5)
+}
+```
+
+# 8. Sensitivity: both moderators in one model
+
+`y ~ Dose * (EBR + WMC) + y_baseline + Period (+ ItemSet) + (1 | Participant)`;
+restricted to participants with a valid EBR.
+
+```{r joint-model}
+joint <- bind_rows(lapply(outcomes, function(o) bind_rows(lapply(c("win", "raw", "rank"), function(v) {
+  m <- fit_lmm(o, sprintf("Dose * (EBR_%s + WMC_%s)", v, v))
+  terms <- c("DosePsilocybin", mod_term("EBR", v), mod_term("WMC", v))
+  bind_rows(lapply(terms, function(tm) term_row(m, tm))) %>% mutate(outcome = o, version = v)
+})))) %>%
+  mutate(term = sub("_(win|raw|rank)$", "", term)) %>%
+  group_by(term, version) %>% fdr_secondary() %>% ungroup()
+write.csv(joint, out("joint_moderator_model.csv"), row.names = FALSE)
+fmt(joint %>% filter(version == "win") %>% select(outcome, term, estimate, lo, hi, t, df, p, p_fdr, n_subj))
+```
+
+# 9. Exploratory: Dose × baseline
+
+The main models assume one baseline slope for both drug sessions. Here the
+slope may differ: `y ~ Dose * y_baseline + Period (+ ItemSet) + (1 | Participant)`.
+A positive interaction means that the psilocybin − placebo difference is more
+positive in participants with higher baseline scores. Both drug sessions share
+the same baseline score, so regression to the mean affects them equally.
+
+```{r dose-x-baseline}
+dxbl <- bind_rows(lapply(outcomes, function(o) {
+  bl <- paste0(o, "_BL"); m <- fit_lmm(o, paste("Dose *", bl))
+  sl <- as.data.frame(emtrends(m, ~ Dose, var = bl))
+  cbind(outcome = o, term_row(m, paste0("DosePsilocybin:", bl)),
+        slope_placebo = sl[sl$Dose == "Placebo", paste0(bl, ".trend")],
+        slope_psilocybin = sl[sl$Dose == "Psilocybin", paste0(bl, ".trend")])
+})) %>% fdr_secondary()
+write.csv(dxbl, out("dose_x_baseline.csv"), row.names = FALSE)
+fmt(dxbl %>% select(-term))
+
+loo_dxbl <- bind_rows(lapply(outcomes, function(o) {
+  bl <- paste0(o, "_BL"); loo_fit(o, paste("Dose *", bl), paste0("DosePsilocybin:", bl))
+}))
+write.csv(loo_dxbl, out("dose_x_baseline_loo.csv"), row.names = FALSE)
+fmt(loo_summary(loo_dxbl))
+
+# Fluency on the log scale (raw counts): a proportional reduction implies no
+# Dose x baseline interaction on log fluency
+flu <- df %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  transmute(Participant.ID, Dose, Session, Period = factor(Session), y = log(AUT_Fluency)) %>%
+  left_join(df %>% filter(Dose == "Baseline") %>% transmute(Participant.ID, y_BL = log(AUT_Fluency)),
+            by = "Participant.ID") %>%
+  left_join(item_sets, by = c("Participant.ID", "Session")) %>%
+  filter(!is.na(y), !is.na(y_BL), !is.na(ItemSet))
+m_log_int <- lmer(y ~ Dose * y_BL + Period + ItemSet + (1 | Participant.ID), data = flu)
+m_log     <- lmer(y ~ Dose + y_BL + Period + ItemSet + (1 | Participant.ID), data = flu)
+term_row(m_log_int, "DosePsilocybin:y_BL")
+s_log <- term_row(m_log, "DosePsilocybin")
+cat(sprintf("Psilocybin / placebo fluency ratio: %.2f [%.2f, %.2f], p = %.3g\n",
+            exp(s_log$estimate), exp(s_log$lo), exp(s_log$hi), s_log$p))
+```
+
+# 10. Insight by answer type
+
+Session-level insight ratings (raw scale) for accurate and inaccurate RAT
+answers. Does psilocybin change insight ratings differently for correct and
+incorrect answers (`Dose × AnswerType`), i.e. change the accurate − inaccurate
+insight gap? Trial-level analyses are in `RAT_trial_analysis.R`.
+
+```{r insight}
+ins_long <- df %>%
+  select(Participant.ID, Dose, Session, Accurate = RAT_Accurate_Insight, Inaccurate = RAT_Inaccurate_Insight) %>%
+  pivot_longer(c(Accurate, Inaccurate), names_to = "AnswerType", values_to = "Insight")
+ins_drug <- ins_long %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  left_join(ins_long %>% filter(Dose == "Baseline") %>% select(Participant.ID, AnswerType, Insight_BL = Insight),
+            by = c("Participant.ID", "AnswerType")) %>%
+  mutate(Period = factor(Session), AnswerType = factor(AnswerType),
+         Insight_BL_c = Insight_BL - mean(Insight_BL, na.rm = TRUE))
+
+ins_long %>% group_by(Dose, AnswerType) %>%
+  summarise(mean = mean(Insight, na.rm = TRUE), sd = sd(Insight, na.rm = TRUE),
+            n = sum(!is.na(Insight)), .groups = "drop")
+m_ins <- lmer(Insight ~ Dose * AnswerType + Insight_BL_c + Period + (1 | Participant.ID), data = ins_drug)
+coef(summary(m_ins))
+emmeans(m_ins, revpairwise ~ Dose | AnswerType)$contrasts
+write.csv(as.data.frame(coef(summary(m_ins))), out("insight_dose_x_answertype.csv"))
+
+# the same question as a change in the accurate - inaccurate gap
+gap <- df %>% transmute(Participant.ID, Dose, Session, Gap = RAT_Accurate_Insight - RAT_Inaccurate_Insight)
+gap_drug <- gap %>% filter(Dose != "Baseline") %>% droplevels() %>%
+  left_join(gap %>% filter(Dose == "Baseline") %>% select(Participant.ID, Gap_BL = Gap), by = "Participant.ID") %>%
+  mutate(Period = factor(Session), Gap_BL_c = Gap_BL - mean(Gap_BL, na.rm = TRUE))
+coef(summary(lmer(Gap ~ Dose + Gap_BL_c + Period + (1 | Participant.ID), data = gap_drug)))
+```
+
+```{r insight-fig, fig.width = 7, fig.height = 4.5}
+p_ins <- ins_long %>% filter(!is.na(Insight)) %>%
+  ggplot(aes(Dose, Insight, colour = AnswerType, group = AnswerType)) +
+  stat_summary(fun.data = mean_se, position = position_dodge(0.3), size = 0.6) +
+  stat_summary(fun = mean, geom = "line", position = position_dodge(0.3)) +
+  labs(y = "Mean insight rating", x = NULL, colour = "Answer") +
+  theme_classic(base_size = 14)
+print(p_ins)
+ggsave(out("insight_by_dose.png"), p_ins, width = 7, height = 4.5)
+```
+
+```{r session-info}
+sessionInfo()
+```

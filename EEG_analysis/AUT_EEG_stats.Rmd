@@ -1,0 +1,305 @@
+---
+title: "2104 Creativity: AUT EEG statistics"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+params:
+  # paths relative to this file (see README: data layout)
+  features_dir: "../../analysis/aut_features"     # AUT_eeg_features.m + fit_aperiodic.py output
+  qc_file: "../../qc/QC_summary_AUT_all.csv"      # QC_summary.csv of the AUT preprocessing run
+  behav_file: "../../Data/Raw/EBRWMC_Updated.csv"
+  coded_file: "../../Data/Raw/aut_all_items_coded.csv"
+  out_dir: "../../analysis/aut_eeg_stats"
+  aut_exclude_ids: "16"        # protocol deviation: same AUT item set in both drug sessions
+  max_interp_chans: 16         # exclude a session if > 16 of 64 channels interpolated
+  max_roi_interp_frac: 0.5     # drop an ROI if > half of its channels interpolated
+  min_think_s: 60              # minimum silent idea-generation time per session (s)
+  min_fix_windows: 2           # fixation-relative measures need >= 2 of the 3 fixation windows
+  min_fit_r2: 0.9              # aperiodic fits below this R^2 are discarded
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(ggplot2); library(lme4); library(lmerTest)
+})
+dir.create(params$out_dir, showWarnings = FALSE, recursive = TRUE)
+f <- function(x) file.path(params$features_dir, x)
+```
+
+# Analysis plan
+
+Psilocybin vs placebo for each EEG measure during **silent idea generation**
+on the AUT, with the participant's baseline-session value and session as
+covariates (the same models as the RAT EEG and the behaviour).
+
+Windows (`AUT_eeg_features.m`): idea-generation intervals between voice-key
+responses (102 -> 103 gaps of at least 1 s, trimmed 1 s after the green "+"
+and 0.5 s before speech onset, speech periods and flagged data removed);
+pre-item fixation (baseline, 3 per session); object-word reading; and speech
+periods (muscle check only).
+
+**Pre-specified predictions** (introduction):
+
+1. Psilocybin increases EEG signal complexity (LZc, all channels) during idea
+   generation.
+2. Psilocybin attenuates task-related alpha (posterior alpha during idea
+   generation relative to fixation), which might account for the reduction
+   in fluency.
+
+Both are treated as primary (uncorrected); all other measures are secondary,
+with BH-FDR. **Primary brain–behaviour tests:** change in posterior alpha vs
+change in fluency, and change in LZc vs change in originality.
+
+**Data-quality rules** (as for the RAT):
+session excluded if more than 16 channels were interpolated; an ROI dropped if
+more than half its channels were interpolated; at least 60 s of idea-generation
+data; fixation-relative measures need at least 2 fixation windows.
+
+# 1. Load
+
+```{r load}
+dose_of <- c(baseline = "Baseline", placebo = "Placebo", drug = "Psilocybin")
+prep <- function(d) d %>%
+  mutate(Participant.ID = factor(subjNum),
+         Dose = factor(dose_of[condition], levels = c("Baseline", "Placebo", "Psilocybin")),
+         Session = as.integer(sub("ses-", "", session)) + 1)
+bp   <- prep(read.csv(f("aut_session_bandpower.csv")))
+lzc  <- prep(read.csv(f("aut_session_lzc.csv")))
+info <- prep(read.csv(f("aut_session_info.csv")))
+ints <- prep(read.csv(f("aut_interval_features.csv")))
+ap   <- prep(read.csv(f("aut_aperiodic.csv")))
+cat("Aperiodic fits with R^2 <", params$min_fit_r2, "(discarded):",
+    sum(ap$r_squared < params$min_fit_r2, na.rm = TRUE), "of", nrow(ap), "\n")
+print(ap %>% filter(r_squared < params$min_fit_r2) %>% count(window, roi) %>%
+        pivot_wider(names_from = roi, values_from = n, values_fill = 0))
+ap <- ap %>% filter(r_squared >= params$min_fit_r2)
+
+behav <- read.csv(params$behav_file, check.names = TRUE)
+behav[behav == 999] <- NA
+behav <- behav %>%
+  mutate(Participant.ID = factor(Participant.ID),
+         Dose = factor(c("Baseline" = "Baseline", "Placebo" = "Placebo", "10mg/70kg" = "Psilocybin")[as.character(Dose)],
+                       levels = c("Baseline", "Placebo", "Psilocybin")))
+aut_excl <- trimws(strsplit(params$aut_exclude_ids, ",")[[1]])
+aut_vars <- grep("^AUT_", names(behav), value = TRUE)
+behav[behav$Participant.ID %in% aut_excl & behav$Dose != "Baseline", aut_vars] <- NA
+
+chk <- info %>% distinct(Participant.ID, Session, Dose_eeg = Dose) %>%
+  inner_join(behav %>% select(Participant.ID, Session, Dose_beh = Dose), by = c("Participant.ID", "Session"))
+stopifnot(all(as.character(chk$Dose_eeg) == as.character(chk$Dose_beh)))
+cat(nrow(chk), "EEG sessions matched to behavioural sessions;",
+    n_distinct(info$Participant.ID), "participants\n")
+stopifnot(nrow(info %>% count(Participant.ID, session) %>% filter(n > 1)) == 0)   # one file per session
+
+info %>% group_by(Dose) %>%
+  summarise(sessions = n(), answers = median(n_utterances), think_windows = median(n_think),
+            think_min = median(think_s) / 60, fix_s = median(fix_s), speech_s = median(speech_s),
+            pct_flagged = median(pct_flagged))
+```
+
+# 2. Data-quality rules and exclusions
+
+```{r qc}
+roi_chans <- list(FM = c("Fz", "FCz", "Cz"),
+                  POST = c("Pz", "POz", "Oz", "P3", "P4", "PO3", "PO4", "O1", "O2"),
+                  RTEMP = c("T8", "TP8", "FT8", "C6", "CP6"),
+                  TEMP = c("T7", "T8", "TP7", "TP8", "FT7", "FT8"))
+qc <- read.csv(params$qc_file) %>%
+  mutate(subjNum = as.integer(sub(".*(\\d{4})$", "\\1", subject))) %>%
+  semi_join(info %>% transmute(subjNum, session, file = sub("^PostICA_sub-\\d+_ses-\\d_", "", sub("\\.set$", "", file))),
+            by = c("subjNum", "session", "file"))
+stopifnot(nrow(qc) == nrow(info))
+roi_bad <- qc %>% select(subjNum, session, chan_removed) %>%
+  crossing(roi = names(roi_chans)) %>%
+  mutate(roi_bad = mapply(function(cr, r) mean(roi_chans[[r]] %in% strsplit(coalesce(cr, ""), " +")[[1]]) >
+                            params$max_roi_interp_frac, chan_removed, roi)) %>%
+  select(subjNum, session, roi, roi_bad)
+excl <- info %>% select(subjNum, session, Dose, think_s, n_fix) %>%
+  left_join(qc %>% select(subjNum, session, n_chan_removed), by = c("subjNum", "session")) %>%
+  mutate(chan_bad = n_chan_removed > params$max_interp_chans,
+         short = think_s < params$min_think_s,
+         deviation = as.character(subjNum) %in% aut_excl & Dose != "Baseline",   # same item set in both drug sessions
+         excluded = chan_bad | short | deviation,
+         reason = case_when(chan_bad ~ "> max interpolated channels", short ~ "< min idea-generation time",
+                            deviation ~ "protocol deviation (AUT item set)", TRUE ~ ""))
+write.csv(excl, file.path(params$out_dir, "aut_eeg_exclusions.csv"), row.names = FALSE)
+excl %>% filter(excluded | n_fix < params$min_fix_windows)
+roi_bad %>% filter(roi_bad) %>% count(roi)
+```
+
+# 3. Muscle check: is speech kept out of the idea-generation windows?
+
+Gamma power (30–45 Hz) over bilateral temporal sites, relative to fixation.
+Speech-related muscle activity should raise it in the speech windows; the
+idea-generation windows should stay near fixation.
+
+```{r muscle}
+mus <- bp %>% filter(roi == "TEMP", band == "gamma", window %in% c("think", "word", "speech")) %>%
+  semi_join(excl %>% filter(!excluded), by = c("subjNum", "session")) %>%
+  select(Participant.ID, session, Dose, window, rel_fix_dB)
+mus %>% group_by(window, Dose) %>% summarise(mean = mean(rel_fix_dB), sd = sd(rel_fix_dB), n = n(), .groups = "drop")
+mw <- mus %>% pivot_wider(names_from = window, values_from = rel_fix_dB)
+cat(sprintf("speech - think: %.2f dB (paired t = %.2f, p = %.2g; speech > think in %d of %d sessions)\n",
+            mean(mw$speech - mw$think, na.rm = TRUE), t.test(mw$speech, mw$think, paired = TRUE)$statistic,
+            t.test(mw$speech, mw$think, paired = TRUE)$p.value, sum(mw$speech > mw$think, na.rm = TRUE), sum(!is.na(mw$speech - mw$think))))
+cat(sprintf("think vs fixation: %.2f dB (one-sample t = %.2f, p = %.2g)\n", mean(mw$think, na.rm = TRUE),
+            t.test(mw$think)$statistic, t.test(mw$think)$p.value))
+write.csv(mus, file.path(params$out_dir, "aut_muscle_check.csv"), row.names = FALSE)
+```
+
+# 4. Feature table
+
+```{r features}
+ids <- c("Participant.ID", "subjNum", "session", "Dose", "Session")
+pw <- function(win, roi_, band_, col, label) bp %>%
+  filter(window == win, roi == roi_, band == band_) %>%
+  transmute(across(all_of(ids)), roi, value = .data[[col]], feature = label, rel_fix = col == "rel_fix_dB")
+feat <- bind_rows(
+  lzc %>% filter(window == "think", roi == "ALL") %>% transmute(across(all_of(ids)), roi, value = lzc,
+                                                                  feature = "LZc (all channels)", rel_fix = FALSE),
+  pw("think", "POST",  "alpha", "rel_fix_dB", "Posterior alpha (rel. fixation)"),
+  pw("think", "POST",  "alpha", "power_dB",   "Posterior alpha (absolute dB)"),
+  pw("think", "FM",    "theta", "rel_fix_dB", "FM theta (rel. fixation)"),
+  pw("think", "FM",    "theta", "power_dB",   "FM theta (absolute dB)"),
+  pw("think", "RTEMP", "alpha", "rel_fix_dB", "R-temporal alpha (rel. fixation)"),
+  ap %>% filter(window == "think", roi == "ALL") %>% transmute(across(all_of(ids)), roi, value = exponent,
+                                                                 feature = "Aperiodic exponent (all)", rel_fix = FALSE),
+  ap %>% filter(window == "think", roi == "POST") %>% transmute(across(all_of(ids)), roi, value = alpha_pw,
+                                                                  feature = "Posterior periodic alpha (above 1/f)", rel_fix = FALSE),
+  ap %>% filter(window == "think", roi == "FM") %>% transmute(across(all_of(ids)), roi, value = theta_pw,
+                                                                feature = "FM periodic theta (above 1/f)", rel_fix = FALSE)) %>%
+  left_join(excl %>% select(subjNum, session, excluded, n_fix), by = c("subjNum", "session")) %>%
+  left_join(roi_bad, by = c("subjNum", "session", "roi")) %>%
+  filter(!excluded, !coalesce(roi_bad, FALSE), !(rel_fix & n_fix < params$min_fix_windows)) %>%
+  select(all_of(ids), feature, value)
+write.csv(feat, file.path(params$out_dir, "aut_eeg_feature_values.csv"), row.names = FALSE)
+primary_features <- c("LZc (all channels)", "Posterior alpha (rel. fixation)")
+```
+
+# 5. Psilocybin vs placebo
+
+```{r models}
+fit_feature <- function(d) {
+  bl <- d %>% filter(Dose == "Baseline") %>% select(Participant.ID, BL = value)
+  dd <- d %>% filter(Dose != "Baseline") %>% droplevels() %>% left_join(bl, by = "Participant.ID") %>%
+    mutate(BL_c = BL - mean(BL, na.rm = TRUE), Period = factor(Session)) %>% filter(!is.na(value))
+  use_bl <- mean(!is.na(dd$BL_c)) > 0.8
+  form <- if (use_bl) value ~ Dose + BL_c + Period + (1 | Participant.ID) else value ~ Dose + Period + (1 | Participant.ID)
+  if (use_bl) dd <- filter(dd, !is.na(BL_c))
+  m <- lmer(form, data = dd)
+  s <- coef(summary(m))["DosePsilocybin", ]
+  means <- dd %>% group_by(Dose) %>% summarise(m = mean(value), .groups = "drop")
+  data.frame(placebo_mean = means$m[means$Dose == "Placebo"], psilocybin_mean = means$m[means$Dose == "Psilocybin"],
+             estimate = s[["Estimate"]], se = s[["Std. Error"]], df = s[["df"]], t = s[["t value"]], p = s[["Pr(>|t|)"]],
+             n_subj = n_distinct(dd$Participant.ID), baseline_covariate = use_bl)
+}
+res <- feat %>% group_by(feature) %>% group_modify(~ fit_feature(.x)) %>% ungroup() %>%
+  mutate(role = ifelse(feature %in% primary_features, "primary", "secondary"),
+         lo = estimate - qt(.975, df) * se, hi = estimate + qt(.975, df) * se) %>%
+  group_by(role) %>% mutate(p_fdr = ifelse(role == "secondary", p.adjust(p, "BH"), p)) %>% ungroup() %>%
+  arrange(role, p)
+write.csv(res, file.path(params$out_dir, "aut_eeg_psilocybin_vs_placebo.csv"), row.names = FALSE)
+res %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+
+# Is the drug effect on alpha a muscle artefact? Same model for temporal gamma during idea generation.
+fit_feature(bp %>% filter(window == "think", roi == "TEMP", band == "gamma") %>%
+              semi_join(excl %>% filter(!excluded), by = c("subjNum", "session")) %>%
+              transmute(Participant.ID, Dose, Session, value = rel_fix_dB))
+```
+
+```{r feature-plot, fig.width = 12, fig.height = 7}
+p_feat <- feat %>% filter(Dose != "Baseline") %>%
+  ggplot(aes(Dose, value, group = Participant.ID)) +
+  geom_line(alpha = 0.3) + geom_point(alpha = 0.6) +
+  stat_summary(aes(group = 1), fun = mean, geom = "line", colour = "firebrick", linewidth = 1.2) +
+  facet_wrap(~ feature, scales = "free_y", ncol = 3) + labs(x = NULL, y = NULL) + theme_classic(base_size = 12)
+print(p_feat)
+ggsave(file.path(params$out_dir, "aut_eeg_features_by_dose.png"), p_feat, width = 12, height = 7)
+```
+
+# 6. Brain–behaviour
+
+```{r brain-behaviour}
+dmp <- function(d, col) d %>% filter(Dose %in% c("Placebo", "Psilocybin")) %>%
+  select(Participant.ID, Dose, v = all_of(col)) %>% pivot_wider(names_from = Dose, values_from = v) %>%
+  transmute(Participant.ID, diff = Psilocybin - Placebo)
+beh_vars <- c("AUT_Originality", "AUT_Fluency", "AUT_Flexibility")
+beh_diff <- setNames(lapply(beh_vars, function(v) dmp(behav, v)), beh_vars)
+bb_test <- function(feature_name, beh_name) {
+  e <- dmp(filter(feat, feature == feature_name), "value") %>% rename(eeg = diff)
+  j <- inner_join(e, beh_diff[[beh_name]], by = "Participant.ID") %>% filter(!is.na(eeg), !is.na(diff))
+  n <- nrow(j); if (n < 6) return(NULL)
+  sp <- cor.test(j$eeg, j$diff, method = "spearman", exact = FALSE)
+  bf <- tryCatch(BayesFactor::extractBF(BayesFactor::correlationBF(j$eeg, j$diff))$bf, error = function(e) NA_real_)
+  loo <- sapply(seq_len(n), function(k) cor(j$eeg[-k], j$diff[-k], method = "spearman"))
+  data.frame(feature = feature_name, behaviour = beh_name, n = n, rho = unname(sp$estimate), p = sp$p.value,
+             BF10 = bf, loo_rho_min = min(loo), loo_rho_max = max(loo))
+}
+g <- expand.grid(feature = unique(feat$feature), behaviour = beh_vars, stringsAsFactors = FALSE)
+bb <- bind_rows(lapply(seq_len(nrow(g)), function(i) bb_test(g$feature[i], g$behaviour[i]))) %>%
+  mutate(primary = (feature == "Posterior alpha (rel. fixation)" & behaviour == "AUT_Fluency") |
+                   (feature == "LZc (all channels)" & behaviour == "AUT_Originality"))
+bb$p_fdr <- bb$p; bb$p_fdr[!bb$primary] <- p.adjust(bb$p[!bb$primary], "BH")
+write.csv(bb, file.path(params$out_dir, "aut_eeg_brain_behaviour.csv"), row.names = FALSE)
+bb %>% filter(primary) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+bb %>% filter(!primary) %>% arrange(p) %>% head(8) %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```
+
+# 7. Exploratory: EEG before individual ideas
+
+Each idea-generation interval precedes a spoken response. Responses are linked
+to the coded AUT answers by their order within the item, which is only reliable
+where the number of voice-key responses equals the number of coded answers for
+that item, so only those items are used. Exploratory questions: (a) does
+psilocybin change how often a response moves to a new category (a *switch*)
+rather than staying in the previous one; (b) does the pause or the EEG before a
+response predict a switch? Logistic mixed models with a random intercept per
+participant and time on task as a covariate; predictors are z-scored across
+ideas. Each predictor is tested in its own model with Dose (odds ratio per SD),
+and its interaction with Dose in a follow-up model.
+
+```{r idea-level}
+coded <- read.csv(params$coded_file) %>%
+  group_by(Subject, Session) %>% mutate(item = match(item, unique(item))) %>%
+  group_by(Subject, Session, item) %>%
+  mutate(resp_no = row_number(), n_coded = n(),
+         switch = as.integer(resp_no > 1 & category != lag(category))) %>% ungroup()
+iv <- ints %>% filter(roi %in% c("POST", "ALL", "FM"), !is.na(resp_no)) %>%
+  semi_join(excl %>% filter(!excluded), by = c("subjNum", "session")) %>%
+  select(Participant.ID, subjNum, Session, Dose, item, resp_no, gap_s, think_s, t_on_task_s, roi, alpha_rel_fix_dB, theta_rel_fix_dB, lzc) %>%
+  pivot_wider(names_from = roi, values_from = c(alpha_rel_fix_dB, theta_rel_fix_dB, lzc))
+n_eeg <- ints %>% filter(roi == "ALL") %>% group_by(subjNum, Session, item) %>% summarise(n_eeg = max(resp_no, na.rm = TRUE), .groups = "drop")
+ok_items <- coded %>% distinct(Subject, Session, item, n_coded) %>%
+  inner_join(n_eeg, by = c("Subject" = "subjNum", "Session", "item")) %>% filter(n_coded == n_eeg)
+cat("Items with matching response counts:", nrow(ok_items), "of", nrow(n_eeg), "\n")
+idea <- iv %>% inner_join(ok_items %>% select(Subject, Session, item), by = c("subjNum" = "Subject", "Session", "item")) %>%
+  inner_join(coded %>% select(Subject, Session, item, resp_no, switch), by = c("subjNum" = "Subject", "Session", "item", "resp_no")) %>%
+  filter(resp_no > 1, Dose != "Baseline") %>%
+  mutate(Dose = droplevels(Dose), z_alpha = as.numeric(scale(alpha_rel_fix_dB_POST)),
+         z_lzc = as.numeric(scale(lzc_ALL)), z_theta = as.numeric(scale(theta_rel_fix_dB_FM)),
+         z_gap = as.numeric(scale(log(gap_s))), z_time = as.numeric(scale(t_on_task_s)))
+cat("Ideas:", nrow(idea), "from", n_distinct(idea$Participant.ID), "participants\n")
+idea %>% group_by(Dose) %>% summarise(ideas = n(), switch_pct = 100 * mean(switch))
+write.csv(idea, file.path(params$out_dir, "aut_idea_level.csv"), row.names = FALSE)
+
+gc <- glmerControl(optimizer = "bobyqa")
+or_row <- function(m, term, model) {
+  s <- coef(summary(m)); ci <- confint(m, parm = term, method = "Wald")
+  data.frame(model = model, term = term, n = nobs(m), OR = exp(s[term, 1]),
+             lo = exp(ci[1]), hi = exp(ci[2]), p = s[term, 4])
+}
+fit_sw <- function(rhs) glmer(as.formula(paste("switch ~", rhs, "+ (1 | Participant.ID)")),
+                              data = idea, family = binomial, control = gc)
+preds <- c(pause = "z_gap", posterior_alpha = "z_alpha", FM_theta = "z_theta", LZc = "z_lzc")
+sw <- bind_rows(
+  or_row(fit_sw("Dose + z_time"), "DosePsilocybin", "Dose"),
+  bind_rows(lapply(names(preds), function(k)
+    or_row(fit_sw(paste(preds[[k]], "+ Dose + z_time")), preds[[k]], paste(k, "+ Dose")))),
+  bind_rows(lapply(names(preds), function(k)
+    or_row(fit_sw(paste(preds[[k]], "* Dose + z_time")), paste0(preds[[k]], ":DosePsilocybin"),
+           paste(k, "x Dose")))))
+write.csv(sw, file.path(params$out_dir, "aut_idea_switch_models.csv"), row.names = FALSE)
+sw %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```

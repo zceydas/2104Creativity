@@ -1,0 +1,198 @@
+"""Results figures (Fig. 1-7) from the analysis outputs.
+
+Usage:
+  python make_figures.py [--project DIR] [--out DIR]
+
+--project is the folder holding Data/ and analysis/ (default: two levels above
+this script, as for the R analyses; see README). Inputs:
+  Data/Raw/EBRWMC_Updated.csv                          session table
+  analysis/behavioral_primary/drug_effect_all_participants.csv   (PrimaryAnalysis.Rmd)
+  analysis/rat_trial/RAT_trial_session_means.csv       (RAT_trial_analysis.R)
+  analysis/eeg_stats/eeg_feature_values.csv            (EEG_stats.Rmd)
+  analysis/aut_eeg_stats/aut_eeg_feature_values.csv    (AUT_EEG_stats.Rmd)
+Figures are written to --out (default: <project>/Paper/Results_figures).
+Needs: pandas, numpy, scipy, matplotlib.
+"""
+import argparse
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+AUT_EXCLUDE = [16]      # protocol deviation: same AUT item set in both drug sessions
+PLA, PSI, INK, MUTED, GRID = "#2a78d6", "#eb6834", "#2b2b29", "#a3a29a", "#e8e7e2"
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9,
+                     "axes.spines.top": False, "axes.spines.right": False,
+                     "axes.edgecolor": "#5f5e5a", "axes.labelcolor": INK,
+                     "xtick.color": "#5f5e5a", "ytick.color": "#5f5e5a", "axes.linewidth": 0.8})
+rng = np.random.default_rng(2104)   # jitter
+
+
+def paired(ax, wide, title, ylab, scale=1, fmt="{:.0f}", labels=True):
+    """Placebo vs psilocybin per participant (lines), points, and mean +- SEM."""
+    for _, r in wide.dropna().iterrows():
+        ax.plot([0, 1], [r.Placebo * scale, r.Psilocybin * scale], color=MUTED, lw=0.7, alpha=0.6, zorder=1)
+    for x, c, col in [(0, PLA, "Placebo"), (1, PSI, "Psilocybin")]:
+        v = wide[col].dropna() * scale
+        ax.scatter(x + rng.uniform(-.04, .04, len(v)), v, s=14, color=c, alpha=0.55, edgecolor="none", zorder=2)
+        m, se = v.mean(), v.std() / np.sqrt(len(v))
+        xm = x - .16 if x == 0 else x + .16
+        ax.errorbar(xm, m, yerr=se, fmt="o", color=c, ms=7, mec="white", mew=1.5, capsize=0, lw=2, zorder=3)
+        if labels:
+            ax.text(xm - .06 if x == 0 else xm + .06, m, fmt.format(m), ha="right" if x == 0 else "left",
+                    va="center", color=INK, fontsize=8.5)
+    ax.set_xticks([0, 1]); ax.set_xticklabels(["Placebo", "Psilocybin"]); ax.set_xlim(-.55, 1.55)
+    ax.set_title(title, fontsize=9.5, loc="left", color=INK); ax.set_ylabel(ylab)
+    ax.grid(axis="y", color=GRID, lw=0.6); ax.set_axisbelow(True)
+
+
+def session_table(path):
+    s = pd.read_csv(path)
+    s.columns = [c.strip() for c in s.columns]
+    s = s.replace(999, np.nan)
+    s["Dose"] = s["Dose"].replace({"10mg/70kg": "Psilocybin"})
+    s.loc[s["Participant ID"].isin(AUT_EXCLUDE) & (s.Dose != "Baseline"),
+          ["AUT_Originality", "AUT_Fluency", "AUT_Flexibility"]] = np.nan
+    return s
+
+
+def drug_wide(d, value, index):
+    return d[d.Dose != "Baseline"].pivot_table(index=index, columns="Dose", values=value)
+
+
+def fig1_effects(k, out):
+    lab = {"RAT_Accuracy": "RAT accuracy*", "AUT_Originality": "AUT originality*", "AUT_Fluency": "AUT fluency",
+           "AUT_Flexibility": "AUT flexibility", "RAT_Accurate_Insight": "Insight, correct answers",
+           "RAT_Inaccurate_Insight": "Insight, incorrect answers", "RAT_N.A_Insight": "Insight, no answer"}
+    k = k.set_index("outcome").loc[list(lab)]
+    fig, ax = plt.subplots(figsize=(6.0, 3.2)); y = np.arange(len(k))[::-1]
+    ax.axvline(0, color=MUTED, lw=0.8, ls="--")
+    for yi, (o, r) in zip(y, k.iterrows()):
+        primary = np.isnan(r.p_fdr)
+        p = r.p if primary else r.p_fdr
+        col = PSI if p < .05 else INK
+        ax.plot([r.lo, r.hi], [yi, yi], color=col, lw=2, solid_capstyle="round")
+        ax.scatter(r.estimate, yi, s=40, color=col, edgecolor="white", lw=1.2, zorder=3)
+        ax.text(1.02, yi, ("p" if primary else "p(FDR)") + (f" = {p:.3f}" if p >= .001 else " < .001"),
+                transform=ax.get_yaxis_transform(), va="center", fontsize=8, color=INK)
+    ax.set_yticks(y); ax.set_yticklabels([lab[o] for o in k.index])
+    ax.set_xlabel("Psilocybin − placebo (baseline SD), 95% CI")
+    ax.grid(axis="x", color=GRID, lw=0.6); ax.set_axisbelow(True); ax.set_xlim(-1.2, 0.9)
+    fig.tight_layout(); fig.subplots_adjust(right=0.78); fig.savefig(out / "Fig1_effects.png", dpi=300); plt.close(fig)
+
+
+def fig2_rat_trials(tr, out):
+    fig, axs = plt.subplots(1, 4, figsize=(9.2, 3.0))
+    w = lambda v: drug_wide(tr, v, "ID")
+    paired(axs[0], w("correct"), "a  Correct solutions", "% of trials", 100)
+    paired(axs[1], w("answered"), "b  Answers given", "% of trials", 100)
+    paired(axs[2], w("precision"), "c  Accuracy of answers given", "% of answers", 100)
+    paired(axs[3], w("rt"), "d  Time to answer", "Median RT (s)", 1, "{:.1f}")
+    fig.tight_layout(); fig.savefig(out / "Fig2_RAT.png", dpi=300); plt.close(fig)
+
+
+def fig3_aut(s, out):
+    fig, axs = plt.subplots(1, 3, figsize=(7.2, 3.0))
+    w = lambda v: drug_wide(s, v, "Participant ID")
+    paired(axs[0], w("AUT_Originality"), "a  Originality", "Mean originality score", 1, "{:.2f}")
+    paired(axs[1], w("AUT_Fluency"), "b  Fluency", "Number of uses")
+    paired(axs[2], w("AUT_Flexibility"), "c  Flexibility", "Number of categories", 1, "{:.1f}")
+    fig.tight_layout(); fig.savefig(out / "Fig3_AUT.png", dpi=300); plt.close(fig)
+
+
+def fig4_moderators(s, out):
+    """Psilocybin - placebo (baseline SD) against the baseline moderator."""
+    b = s[s.Dose == "Baseline"].set_index("Participant ID")
+    b_ebr = b[b.EBR > 0]   # EBR of 0: eyes kept closed, no valid blink rate
+
+    def diff(v):
+        w = drug_wide(s, v, "Participant ID")
+        return (w.Psilocybin - w.Placebo) / b[v].std()
+    panels = [("RAT_Accuracy", "WMC", "a  RAT accuracy × WMC (predicted)", "Baseline working memory capacity"),
+              ("AUT_Originality", "EBR", "b  AUT originality × EBR (predicted)", "Baseline eye blink rate (blinks/min)"),
+              ("RAT_Accurate_Insight", "WMC", "c  Insight, correct answers × WMC", "Baseline working memory capacity")]
+    fig, axs = plt.subplots(1, 3, figsize=(9.2, 3.1))
+    for ax, (v, m, t, xl) in zip(axs, panels):
+        base = b_ebr if m == "EBR" else b
+        d = pd.DataFrame({"x": base[m], "y": diff(v)}).dropna()
+        ax.axhline(0, color=MUTED, lw=0.8, ls="--")
+        ax.scatter(d.x, d.y, s=22, color=INK, alpha=0.75, edgecolor="white", lw=0.6, zorder=3)
+        if m == "EBR":   # label the participant with the highest blink rate (see text)
+            i = d.x.idxmax()
+            ax.annotate(f"P{i}", (d.loc[i, "x"], d.loc[i, "y"]), xytext=(-18, 6), textcoords="offset points",
+                        fontsize=7.5, color="#5f5e5a")
+        sl, ic = np.polyfit(d.x, d.y, 1); xs = np.linspace(d.x.min(), d.x.max(), 50)
+        ax.plot(xs, ic + sl * xs, color=PSI, lw=2)
+        ax.set_title(t, fontsize=9, loc="left", color=INK); ax.set_xlabel(xl)
+        ax.set_ylabel("Psilocybin − placebo (baseline SD)")
+        ax.grid(color=GRID, lw=0.6); ax.set_axisbelow(True)
+    fig.tight_layout(); fig.savefig(out / "Fig4_moderators.png", dpi=300); plt.close(fig)
+
+
+def eeg_panels(f, panels, zero_line, name, out):
+    """Paired panels of EEG features (values are given in the tables, so no labels)."""
+    w = lambda feat: drug_wide(f[f.feature == feat], "value", "subjNum")
+    fig, axs = plt.subplots(1, len(panels), figsize=(9.2, 3.0))
+    for i, (ax, (feat, title, ylab)) in enumerate(zip(axs, panels)):
+        paired(ax, w(feat), title, ylab, labels=False)
+        if i in zero_line:
+            ax.axhline(0, color=MUTED, lw=0.8, ls="--", zorder=0)
+    fig.tight_layout(); fig.savefig(out / name, dpi=300); plt.close(fig)
+
+
+def fig6_brain_behaviour(f, s, out):
+    rat = drug_wide(s, "RAT_Accuracy", "Participant ID")
+    th = drug_wide(f[f.feature == "FM theta (rel. fixation)"], "value", "subjNum")
+    d = pd.DataFrame({"x": th.Psilocybin - th.Placebo, "y": rat.Psilocybin - rat.Placebo}).dropna()
+    rho, p = stats.spearmanr(d.x, d.y)
+    fig, ax = plt.subplots(figsize=(3.6, 3.3))
+    ax.axhline(0, color=MUTED, lw=0.8, ls="--"); ax.axvline(0, color=MUTED, lw=0.8, ls="--")
+    ax.scatter(d.x, d.y, s=24, color=INK, alpha=0.75, edgecolor="white", lw=0.6, zorder=3)
+    sl, ic = np.polyfit(d.x, d.y, 1); xs = np.linspace(d.x.min(), d.x.max(), 50)
+    ax.plot(xs, ic + sl * xs, color=PSI, lw=2)
+    ax.text(0.03, 0.97, f"ρ = {rho:.2f}, p = {p:.2f}\nn = {len(d)}", transform=ax.transAxes, va="top",
+            fontsize=8.5, color=INK)
+    ax.set_xlabel("Δ FM theta, psilocybin − placebo (dB)"); ax.set_ylabel("Δ RAT correct, psilocybin − placebo")
+    ax.grid(color=GRID, lw=0.6); ax.set_axisbelow(True)
+    fig.tight_layout(); fig.savefig(out / "Fig6_brain_behaviour.png", dpi=300); plt.close(fig)
+    return len(d), rho, p
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[2])
+    ap.add_argument("--out", type=Path, default=None)
+    a = ap.parse_args()
+    P = a.project
+    out = a.out or P / "Paper" / "Results_figures"
+    out.mkdir(parents=True, exist_ok=True)
+
+    s = session_table(P / "Data/Raw/EBRWMC_Updated.csv")
+    fig1_effects(pd.read_csv(P / "analysis/behavioral_primary/drug_effect_all_participants.csv"), out)
+    fig2_rat_trials(pd.read_csv(P / "analysis/rat_trial/RAT_trial_session_means.csv"), out)
+    fig3_aut(s, out)
+    fig4_moderators(s, out)
+
+    rat_eeg = pd.read_csv(P / "analysis/eeg_stats/eeg_feature_values.csv")
+    rat_eeg = rat_eeg[rat_eeg.analysis.str.startswith("1")]           # Analysis 1: all trials
+    eeg_panels(rat_eeg, [("FM theta (rel. fixation)", "a  Frontal-midline theta", "dB relative to fixation"),
+                         ("LZc (all channels)", "b  Signal complexity (LZc)", "Normalized LZc"),
+                         ("Aperiodic exponent (all)", "c  Aperiodic exponent", "Exponent (2–40 Hz)"),
+                         ("Posterior alpha (rel. fixation)", "d  Posterior alpha", "dB relative to fixation")],
+               zero_line=[0, 3], name="Fig5_EEG.png", out=out)
+    n, rho, p = fig6_brain_behaviour(rat_eeg, s, out)
+    aut_eeg = pd.read_csv(P / "analysis/aut_eeg_stats/aut_eeg_feature_values.csv")
+    eeg_panels(aut_eeg, [("LZc (all channels)", "a  Signal complexity (LZc)", "Normalized LZc"),
+                         ("Posterior alpha (rel. fixation)", "b  Posterior alpha", "dB relative to fixation"),
+                         ("FM theta (rel. fixation)", "c  Frontal-midline theta", "dB relative to fixation"),
+                         ("FM theta (absolute dB)", "d  Frontal-midline theta", "Absolute power (dB)")],
+               zero_line=[1, 2], name="Fig7_AUT_EEG.png", out=out)
+    print(f"Figures written to {out} (brain-behaviour: n = {n}, rho = {rho:.3f}, p = {p:.3f})")
+
+
+if __name__ == "__main__":
+    main()
