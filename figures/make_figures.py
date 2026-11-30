@@ -10,8 +10,11 @@ this script, as for the R analyses; see README). Inputs:
   analysis/rat_trial/RAT_trial_session_means.csv       (RAT_trial_analysis.R)
   analysis/eeg_stats/eeg_feature_values.csv            (EEG_stats.Rmd)
   analysis/aut_eeg_stats/aut_eeg_feature_values.csv    (AUT_EEG_stats.Rmd)
+  analysis/eeg_stats/topography_channels.csv           (eeg_topography_stats.py)
+  analysis/features/eeg_roi_spectra.csv, eeg_aperiodic.csv, and the AUT
+  equivalents in analysis/aut_features/              (feature scripts, fit_aperiodic.py)
 Figures are written to --out (default: <project>/Paper/Results_figures).
-Needs: pandas, numpy, scipy, matplotlib.
+Needs: pandas, numpy, scipy, matplotlib, mne.
 """
 import argparse
 from pathlib import Path
@@ -133,15 +136,87 @@ def fig4_moderators(s, out):
     fig.tight_layout(); fig.savefig(out / "Fig4_moderators.png", dpi=300); plt.close(fig)
 
 
-def eeg_panels(f, panels, zero_line, name, out):
-    """Paired panels of EEG features (values are given in the tables, so no labels)."""
+def eeg_figure(f, panels, zero_line, topo, spectra, task, name, out):
+    """EEG figure: (a-d) paired features, (e-h) scalp maps of the psilocybin - placebo
+    difference, (i-j) power spectra with aperiodic fits and the periodic component."""
+    import mne
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.gridspec import GridSpecFromSubplotSpec
+    fig = plt.figure(figsize=(9.6, 9.0))
+    gs = GridSpec(3, 4, figure=fig, height_ratios=[1, 1.05, 1.0], hspace=0.42, wspace=0.45)
+    gmap = GridSpecFromSubplotSpec(2, 4, subplot_spec=gs[1, :], height_ratios=[1, 0.06], hspace=0.25, wspace=0.15)
     w = lambda feat: drug_wide(f[f.feature == feat], "value", "subjNum")
-    fig, axs = plt.subplots(1, len(panels), figsize=(9.2, 3.0))
-    for i, (ax, (feat, title, ylab)) in enumerate(zip(axs, panels)):
+    for i, (feat, title, ylab) in enumerate(panels):
+        ax = fig.add_subplot(gs[0, i])
         paired(ax, w(feat), title, ylab, labels=False)
         if i in zero_line:
             ax.axhline(0, color=MUTED, lw=0.8, ls="--", zorder=0)
-    fig.tight_layout(); fig.savefig(out / name, dpi=300); plt.close(fig)
+    # scalp maps
+    t = topo[topo.task == task]
+    montage = mne.channels.make_standard_montage("biosemi64")
+    maps = [("theta", "rel_fix_dB", "Theta, rel. fixation"), ("alpha", "rel_fix_dB", "Alpha, rel. fixation"),
+            ("theta", "power_dB", "Theta, absolute"), ("alpha", "power_dB", "Alpha, absolute")]
+    for j, (band, measure, title) in enumerate(maps):
+        d = t[(t.band == band) & (t.measure == measure)].set_index("channel")
+        info = mne.create_info(list(d.index), 512, "eeg")
+        info.set_montage(montage)
+        ax = fig.add_subplot(gmap[0, j])
+        lim = 1.5 if measure == "rel_fix_dB" else 2.0
+        im, _ = mne.viz.plot_topomap(d.mean_diff.to_numpy(), info, axes=ax, show=False, cmap="RdBu_r",
+                                     vlim=(-lim, lim), mask=d.in_cluster.to_numpy(), contours=0, sensors=True,
+                                     mask_params=dict(marker="o", markerfacecolor="w", markeredgecolor="k",
+                                                      markersize=3.5))
+        ax.set_title(f"{'efgh'[j]}  {title}", fontsize=9.5, loc="left", color=INK)
+        if j in (1, 3):   # one horizontal colour bar under each pair of maps
+            cax = fig.add_subplot(gmap[1, j - 1:j + 1])
+            pos = cax.get_position()
+            cax.set_position([pos.x0 + pos.width * 0.2, pos.y0, pos.width * 0.6, pos.height])
+            cb = fig.colorbar(im, cax=cax, orientation="horizontal")
+            cb.set_label("Psilocybin − placebo (dB)", fontsize=8); cb.ax.tick_params(labelsize=7.5)
+    # spectra
+    sp, apf = spectra
+    keep = set(w("Aperiodic exponent (all)").dropna().index)
+    sp = sp[sp.subjNum.isin(keep) & sp.freq.between(2, 40)]
+    sp = sp.groupby(["subjNum", "condition", "freq"], as_index=False).power.mean()
+    apf = apf[apf.subjNum.isin(keep)].groupby(["subjNum", "condition"])[["offset", "exponent"]].mean()
+    freqs = np.arange(2, 41)
+    ax1, ax2 = fig.add_subplot(gs[2, :2]), fig.add_subplot(gs[2, 2:])
+    for cond, col, lab in [("placebo", PLA, "Placebo"), ("drug", PSI, "Psilocybin")]:
+        s_ = sp[sp.condition == cond].pivot(index="subjNum", columns="freq", values="power")
+        logp = np.log10(s_.to_numpy())
+        a_ = apf.xs(cond, level="condition").loc[s_.index]
+        fit = a_.offset.to_numpy()[:, None] - a_.exponent.to_numpy()[:, None] * np.log10(freqs)[None, :]
+        for ax, y in [(ax1, logp), (ax2, logp - fit)]:
+            m, se = y.mean(0), y.std(0, ddof=1) / np.sqrt(len(y))
+            ax.fill_between(freqs, m - se, m + se, color=col, alpha=0.2, lw=0)
+            ax.plot(freqs, m, color=col, lw=1.8, label=lab)
+        ax1.plot(freqs, fit.mean(0), color=col, lw=1.2, ls="--")
+    ax1.set_xscale("log"); ax1.minorticks_off()
+    ax1.set_xticks([2, 4, 8, 13, 20, 30, 40]); ax1.set_xticklabels(["2", "4", "8", "13", "20", "30", "40"])
+    ax1.set_ylabel("log$_{10}$ power (µV²/Hz)")
+    ax1.set_title("i  Power spectrum, all channels", fontsize=9.5, loc="left", color=INK)
+    ax1.text(0.03, 0.04, f"dashed: aperiodic fit\nn = {len(keep)}", transform=ax1.transAxes, fontsize=8, color=INK)
+    ax2.axhline(0, color=MUTED, lw=0.8)
+    ax2.set_ylabel("log$_{10}$ power above aperiodic fit")
+    ax2.set_title("j  Periodic component", fontsize=9.5, loc="left", color=INK)
+    ax1.legend(frameon=False, fontsize=8.5)
+    for ax in (ax1, ax2):
+        ax.set_xlabel("Frequency (Hz)"); ax.grid(color=GRID, lw=0.6); ax.set_axisbelow(True)
+    fig.savefig(out / name, dpi=300, bbox_inches="tight"); plt.close(fig)
+
+
+def spectra_inputs(P, task):
+    if task == "RAT":
+        sp = pd.read_csv(P / "analysis/features/eeg_roi_spectra.csv")
+        ap = pd.read_csv(P / "analysis/features/eeg_aperiodic.csv")
+        win = "think_all"
+    else:
+        sp = pd.read_csv(P / "analysis/aut_features/aut_roi_spectra.csv")
+        ap = pd.read_csv(P / "analysis/aut_features/aut_aperiodic.csv")
+        win = "think"
+    sp = sp[(sp.window == win) & (sp.roi == "ALL") & sp.condition.isin(["placebo", "drug"])]
+    ap = ap[(ap.window == win) & (ap.roi == "ALL") & ap.condition.isin(["placebo", "drug"]) & (ap.r_squared >= 0.9)]
+    return sp, ap
 
 
 def fig6_brain_behaviour(f, s, out):
@@ -177,20 +252,21 @@ def main():
     fig3_aut(s, out)
     fig4_moderators(s, out)
 
+    topo = pd.read_csv(P / "analysis/eeg_stats/topography_channels.csv")   # eeg_topography_stats.py
     rat_eeg = pd.read_csv(P / "analysis/eeg_stats/eeg_feature_values.csv")
     rat_eeg = rat_eeg[rat_eeg.analysis.str.startswith("1")]           # Analysis 1: all trials
-    eeg_panels(rat_eeg, [("FM theta (rel. fixation)", "a  Frontal-midline theta", "dB relative to fixation"),
+    eeg_figure(rat_eeg, [("FM theta (rel. fixation)", "a  Frontal-midline theta", "dB relative to fixation"),
                          ("LZc (all channels)", "b  Signal complexity (LZc)", "Normalized LZc"),
                          ("Aperiodic exponent (all)", "c  Aperiodic exponent", "Exponent (2–40 Hz)"),
                          ("Posterior alpha (rel. fixation)", "d  Posterior alpha", "dB relative to fixation")],
-               zero_line=[0, 3], name="Fig5_EEG.png", out=out)
+               zero_line=[0, 3], topo=topo, spectra=spectra_inputs(P, "RAT"), task="RAT", name="Fig5_EEG.png", out=out)
     n, rho, p = fig6_brain_behaviour(rat_eeg, s, out)
     aut_eeg = pd.read_csv(P / "analysis/aut_eeg_stats/aut_eeg_feature_values.csv")
-    eeg_panels(aut_eeg, [("LZc (all channels)", "a  Signal complexity (LZc)", "Normalized LZc"),
+    eeg_figure(aut_eeg, [("LZc (all channels)", "a  Signal complexity (LZc)", "Normalized LZc"),
                          ("Posterior alpha (rel. fixation)", "b  Posterior alpha", "dB relative to fixation"),
                          ("FM theta (rel. fixation)", "c  Frontal-midline theta", "dB relative to fixation"),
                          ("FM theta (absolute dB)", "d  Frontal-midline theta", "Absolute power (dB)")],
-               zero_line=[1, 2], name="Fig7_AUT_EEG.png", out=out)
+               zero_line=[1, 2], topo=topo, spectra=spectra_inputs(P, "AUT"), task="AUT", name="Fig7_AUT_EEG.png", out=out)
     print(f"Figures written to {out} (brain-behaviour: n = {n}, rho = {rho:.3f}, p = {p:.3f})")
 
 

@@ -39,6 +39,7 @@ EEG_analysis/
   RAT_eeg_features.m           RAT features (band power, LZc, spectra)
   AUT_eeg_features.m           AUT features (idea-generation windows)
   fit_aperiodic.py             aperiodic (1/f) fits of the ROI spectra (FOOOF)
+  eeg_topography_stats.py      channel-wise cluster tests of the drug effect on band power
   EEG_stats.Rmd                RAT EEG statistics and brain-behaviour tests (R)
   AUT_EEG_stats.Rmd            AUT EEG statistics, muscle check, idea-level analysis (R)
   utils/                       event parsing, analysis windows, Welch spectra, LZc
@@ -99,6 +100,8 @@ environment variables listed there, or copy `eeg_config_local_template.m` to
    `aut_roi_spectra.csv`).
 4. Copy the feature folders and QC tables into the layout above; knit
    `EEG_stats.Rmd` and `AUT_EEG_stats.Rmd`.
+5. `python EEG_analysis/eeg_topography_stats.py` (scalp maps; needs the exclusion
+   tables written by the two Rmd files).
 
 **Figures:** `python figures/make_figures.py`.
 
@@ -146,7 +149,8 @@ bilateral temporal (AUT muscle check) and all channels.
 **EEG statistics.** `feature ~ Dose + baseline + Period + (1 | participant)`;
 sessions with more than 16 interpolated channels are excluded, and a region
 is dropped for a session if more than half of its channels were
-interpolated. Brain-behaviour: Spearman correlation of psilocybin - placebo
+interpolated. Scalp maps: channel-wise psilocybin - placebo differences with
+cluster-based permutation tests (5,000 permutations). Brain-behaviour: Spearman correlation of psilocybin - placebo
 differences, with Bayes factors and leave-one-out checks.
 
 ## Outputs and the paper
@@ -157,8 +161,8 @@ differences, with Bayes factors and leave-one-out checks.
 | Table 2, Fig. 1 | `behavioral_primary/drug_effect_all_participants.csv`, `moderators_single_models.csv` |
 | Table 3, Fig. 2 | `rat_trial/RAT_trial_models.csv`, `RAT_trial_session_means.csv` |
 | Fig. 4 | `behavioral_primary/moderators_single_models.csv`, `moderators_simple_effects.csv`, `moderators_single_loo.csv` |
-| Table 4, Figs. 5-6 | `eeg_stats/eeg_psilocybin_vs_placebo.csv`, `eeg_brain_behaviour.csv` |
-| Table 5, Fig. 7 | `aut_eeg_stats/aut_eeg_psilocybin_vs_placebo.csv`, `aut_muscle_check.csv`, `aut_idea_switch_models.csv` |
+| Table 4, Figs. 5-6 | `eeg_stats/eeg_psilocybin_vs_placebo.csv`, `eeg_brain_behaviour.csv`, `topography_clusters.csv` |
+| Table 5, Fig. 7 | `aut_eeg_stats/aut_eeg_psilocybin_vs_placebo.csv`, `aut_muscle_check.csv`, `aut_idea_switch_models.csv`, `aut_response_timing.csv`, `eeg_stats/topography_clusters.csv` |
 
 ## Requirements
 
@@ -167,5 +171,5 @@ differences, with Bayes factors and leave-one-out checks.
   Zapline-plus.
 * R (4.3) with rmarkdown, dplyr, tidyr, ggplot2, patchwork, lme4, lmerTest,
   emmeans, ordinal and BayesFactor.
-* Python 3 with pandas, numpy, scipy, matplotlib, openpyxl, fooof (1.1) and,
+* Python 3 with pandas, numpy, scipy, matplotlib, openpyxl, fooof (1.1), mne (1.x) and,
   for the category coding, openai.
