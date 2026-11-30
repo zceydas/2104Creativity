@@ -303,3 +303,32 @@ sw <- bind_rows(
 write.csv(sw, file.path(params$out_dir, "aut_idea_switch_models.csv"), row.names = FALSE)
 sw %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
 ```
+
+# 8. Exploratory: timing of responses within an item
+
+Fewer responses can arise from slower idea generation (longer pauses between
+responses) or from stopping earlier (a longer silence after the last response).
+Per session, from the voice-key events: the median pause before a response, the
+time of the last response within the item, and the silent time after it until
+the item ended (means over the three items).
+
+```{r response-timing}
+tim <- ints %>% filter(roi == "ALL", Dose != "Baseline") %>%
+  semi_join(excl %>% filter(!excluded), by = c("subjNum", "session")) %>%
+  group_by(Participant.ID, Session, Dose, item) %>%
+  summarise(n_resp = sum(!is.na(resp_no)), med_gap = median(gap_s[!is.na(resp_no)]),
+            t_last = min(t_on_task_s[is.na(resp_no)]), final_silence = sum(gap_s[is.na(resp_no)]),
+            .groups = "drop") %>%
+  group_by(Participant.ID, Session, Dose) %>%
+  summarise(across(c(n_resp, med_gap, t_last, final_silence), ~ mean(.x[is.finite(.x)])), .groups = "drop") %>%
+  mutate(Dose = droplevels(Dose), Period = factor(Session))
+tim %>% group_by(Dose) %>%
+  summarise(across(c(n_resp, med_gap, t_last, final_silence), list(mean = ~ mean(.x, na.rm = TRUE), sd = ~ sd(.x, na.rm = TRUE))), n = n()) %>%
+  as.data.frame()
+timing <- bind_rows(lapply(c("n_resp", "med_gap", "t_last", "final_silence"), function(v) {
+  s <- coef(summary(lmer(as.formula(paste(v, "~ Dose + Period + (1 | Participant.ID)")), data = tim)))["DosePsilocybin", ]
+  data.frame(measure = v, estimate = s[["Estimate"]], se = s[["Std. Error"]], df = s[["df"]], t = s[["t value"]], p = s[["Pr(>|t|)"]])
+}))
+write.csv(timing, file.path(params$out_dir, "aut_response_timing.csv"), row.names = FALSE)
+timing %>% mutate(across(where(is.numeric), ~ signif(.x, 3)))
+```
