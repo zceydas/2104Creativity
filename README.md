@@ -40,6 +40,7 @@ EEG_analysis/
   AUT_eeg_features.m           AUT features (idea-generation windows)
   fit_aperiodic.py             aperiodic (1/f) fits of the ROI spectra (FOOOF)
   eeg_topography_stats.py      channel-wise cluster tests of the drug effect on band power
+  RAT_emg_check.m              muscle-artifact checks (spectra to 200 Hz, low-pass LZc, residual muscle ICs)
   EEG_stats.Rmd                RAT EEG statistics and brain-behaviour tests (R)
   AUT_EEG_stats.Rmd            AUT EEG statistics, muscle check, idea-level analysis (R)
   utils/                       event parsing, analysis windows, Welch spectra, LZc
