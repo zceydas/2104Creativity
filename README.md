@@ -40,12 +40,13 @@ EEG_analysis/
   AUT_eeg_features.m           AUT features (idea-generation windows)
   fit_aperiodic.py             aperiodic (1/f) fits of the ROI spectra (FOOOF)
   eeg_topography_stats.py      channel-wise cluster tests of the drug effect on band power
-  RAT_emg_check.m              muscle-artifact checks (spectra to 200 Hz, low-pass LZc, residual muscle ICs)
+  RAT_emg_check.m              muscle-artifact check: spectra to 200 Hz, low-pass LZc, residual muscle ICs
+  emg_check_stats.R            statistics of the muscle-artifact check (R)
   EEG_stats.Rmd                RAT EEG statistics and brain-behaviour tests (R)
   AUT_EEG_stats.Rmd            AUT EEG statistics, muscle check, idea-level analysis (R)
   utils/                       event parsing, analysis windows, Welch spectra, LZc
 figures/
-  make_figures.py              Results figures 1-7
+  make_figures.py              Results figures 1-7 and Supplementary Fig. S1
 ```
 
 ## Data layout
@@ -103,6 +104,10 @@ environment variables listed there, or copy `eeg_config_local_template.m` to
    `EEG_stats.Rmd` and `AUT_EEG_stats.Rmd`.
 5. `python EEG_analysis/eeg_topography_stats.py` (scalp maps; needs the exclusion
    tables written by the two Rmd files).
+6. Muscle-artifact check: `matlab -batch "RAT_emg_check"` (copy its `features_emg/`
+   folder into `analysis/`), `python fit_aperiodic.py <spectra.csv> <out.csv> 2 30`
+   and `... 2 25` for the RAT and AUT spectra (`eeg_aperiodic_2_30.csv`, etc.),
+   then `Rscript emg_check_stats.R`.
 
 **Figures:** `python figures/make_figures.py`.
 
@@ -151,7 +156,10 @@ bilateral temporal (AUT muscle check) and all channels.
 sessions with more than 16 interpolated channels are excluded, and a region
 is dropped for a session if more than half of its channels were
 interpolated. Scalp maps: channel-wise psilocybin - placebo differences with
-cluster-based permutation tests (5,000 permutations). Brain-behaviour: Spearman correlation of psilocybin - placebo
+cluster-based permutation tests (5,000 permutations). Muscle-artifact check:
+power at 70-110 and 130-170 Hz as a muscle index, kept ICLabel muscle
+components, LZc after 30- and 45-Hz low-pass filtering, and the aperiodic
+exponent refitted over 2-30 and 2-25 Hz and adjusted for 70-110 Hz power. Brain-behaviour: Spearman correlation of psilocybin - placebo
 differences, with Bayes factors and leave-one-out checks.
 
 ## Outputs and the paper
@@ -163,6 +171,7 @@ differences, with Bayes factors and leave-one-out checks.
 | Table 3, Fig. 2 | `rat_trial/RAT_trial_models.csv`, `RAT_trial_session_means.csv` |
 | Fig. 4 | `behavioral_primary/moderators_single_models.csv`, `moderators_simple_effects.csv`, `moderators_single_loo.csv` |
 | Table 4, Figs. 5-6 | `eeg_stats/eeg_psilocybin_vs_placebo.csv`, `eeg_brain_behaviour.csv`, `topography_clusters.csv` |
+| Results (muscle activity), Fig. S1 | `emg_check/emg_check_models.csv`, `emg_check_links.csv` |
 | Table 5, Fig. 7 | `aut_eeg_stats/aut_eeg_psilocybin_vs_placebo.csv`, `aut_muscle_check.csv`, `aut_idea_switch_models.csv`, `aut_response_timing.csv`, `eeg_stats/topography_clusters.csv` |
 
 ## Requirements

@@ -8,7 +8,8 @@ Output: eeg_aperiodic.csv, one row per subject x session x window x ROI:
         alpha. Peak power here is *above the 1/f background*, so it is not
         confounded by psilocybin's broadband power reduction.
 
-Usage : python fit_aperiodic.py path/to/eeg_roi_spectra.csv [out.csv]
+Usage : python fit_aperiodic.py path/to/eeg_roi_spectra.csv [out.csv] [fmin fmax]
+        (fit range, default 2-40 Hz; e.g. 2 30 for the muscle-artifact check)
 Needs : pip install fooof  (FOOOF 1.1; the same model is in `specparam`)
 """
 import sys
@@ -34,7 +35,7 @@ def band_peak(peaks, lo, hi):
     return best[0], best[1], best[2]
 
 
-def main(in_csv, out_csv):
+def main(in_csv, out_csv, freq_range=FREQ_RANGE):
     spec = pd.read_csv(in_csv)
     # A session recorded in more than one file appears more than once per
     # frequency: combine the files, weighting each by its number of trials.
@@ -54,7 +55,7 @@ def main(in_csv, out_csv):
             continue
         fm = FOOOF(**SETTINGS)
         try:
-            fm.fit(freqs[ok], power[ok], FREQ_RANGE)
+            fm.fit(freqs[ok], power[ok], freq_range)
         except Exception as err:          # record the failure, keep going
             row.update(fit_failed=str(err)[:120])
             rows.append(row)
@@ -78,4 +79,5 @@ def main(in_csv, out_csv):
 if __name__ == "__main__":
     in_csv = sys.argv[1] if len(sys.argv) > 1 else "eeg_roi_spectra.csv"
     out_csv = sys.argv[2] if len(sys.argv) > 2 else in_csv.replace("roi_spectra", "aperiodic")
-    main(in_csv, out_csv)
+    rng_ = (float(sys.argv[3]), float(sys.argv[4])) if len(sys.argv) > 4 else FREQ_RANGE
+    main(in_csv, out_csv, rng_)

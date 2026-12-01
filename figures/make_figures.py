@@ -1,4 +1,4 @@
-"""Results figures (Fig. 1-7) from the analysis outputs.
+"""Results figures (Fig. 1-7, Supplementary Fig. S1) from the analysis outputs.
 
 Usage:
   python make_figures.py [--project DIR] [--out DIR]
@@ -13,6 +13,7 @@ this script, as for the R analyses; see README). Inputs:
   analysis/eeg_stats/topography_channels.csv           (eeg_topography_stats.py)
   analysis/features/eeg_roi_spectra.csv, eeg_aperiodic.csv, and the AUT
   equivalents in analysis/aut_features/              (feature scripts, fit_aperiodic.py)
+  analysis/features_emg/emg_roi_spectra.csv            (RAT_emg_check.m; Fig. S1, skipped if absent)
 Figures are written to --out (default: <project>/Paper/Results_figures).
 Needs: pandas, numpy, scipy, matplotlib, mne.
 """
@@ -237,6 +238,35 @@ def fig6_brain_behaviour(f, s, out):
     return len(d), rho, p
 
 
+def figS1_muscle(P, out):
+    """Psilocybin - placebo power difference up to 200 Hz by region (muscle-artifact check)."""
+    f = P / "analysis/features_emg/emg_roi_spectra.csv"
+    if not f.exists():
+        print("Fig. S1 skipped: run RAT_emg_check.m first"); return
+    s = pd.read_csv(f)
+    ex = pd.read_csv(P / "analysis/eeg_stats/eeg_exclusions.csv")
+    s = s[s.condition.isin(["placebo", "drug"])]
+    s = s[~(s.subjNum.astype(str) + s.session).isin((ex.subjNum.astype(str) + ex.session)[ex.A_excluded])]
+    s = s.assign(w=s.n_trials.clip(lower=1)); s = s.assign(pw=s.power * s.w)
+    g = s.groupby(["subjNum", "condition", "window", "roi", "freq"])[["pw", "w"]].sum()
+    g["lp"] = np.log10(g.pw / g.w)
+    d = g.lp.unstack("condition"); d = (d["drug"] - d["placebo"]).dropna().rename("diff").reset_index()
+    d = d[~d.freq.apply(lambda fr: any(abs(fr - h) <= 3 for h in (60, 120, 180)))]   # line frequency and harmonics
+    cols = {"RTEMP": "#C44E52", "FM": "#4C72B0", "FP": "#DD8452", "CENT": "#8172B3", "POST": "#55A868"}
+    fig, ax = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
+    for a, win, title in [(ax[0], "fix", "a  Fixation"), (ax[1], "think_all", "b  Thinking (all trials)")]:
+        for roi, c in cols.items():
+            x = d[(d.window == win) & (d.roi == roi)].groupby("freq")["diff"]
+            m = (x.mean() * 10).reindex(range(1, 201)); se = (x.sem() * 10).reindex(range(1, 201))
+            a.plot(m.index, m, color=c, label=roi, lw=1.3)
+            a.fill_between(m.index, m - 1.96 * se, m + 1.96 * se, color=c, alpha=.12, lw=0)
+        a.axhline(0, color="k", lw=.6); a.axvspan(30, 45, color="0.92", zorder=0); a.set_xscale("log")
+        a.set_xticks([2, 5, 10, 20, 45, 100, 200]); a.set_xticklabels([2, 5, 10, 20, 45, 100, 200])
+        a.set_title(title, loc="left"); a.set_xlabel("Frequency (Hz; line-noise bins removed)")
+    ax[0].set_ylabel("Psilocybin − placebo (dB)"); ax[1].legend(frameon=False, fontsize=8, ncol=2)
+    fig.tight_layout(); fig.savefig(out / "FigS1_muscle.png", dpi=300); plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[2])
@@ -267,6 +297,7 @@ def main():
                          ("FM theta (rel. fixation)", "c  Frontal-midline theta", "dB relative to fixation"),
                          ("FM theta (absolute dB)", "d  Frontal-midline theta", "Absolute power (dB)")],
                zero_line=[1, 2], topo=topo, spectra=spectra_inputs(P, "AUT"), task="AUT", name="Fig7_AUT_EEG.png", out=out)
+    figS1_muscle(P, out)
     print(f"Figures written to {out} (brain-behaviour: n = {n}, rho = {rho:.3f}, p = {p:.3f})")
 
 
